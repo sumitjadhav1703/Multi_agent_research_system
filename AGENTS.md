@@ -216,7 +216,7 @@ Live checks (they need real keys and are never run in CI): `backend/scripts/live
   - Render: `DATABASE_URL`, provider keys, `TAVILY_API_KEY`, `TURNSTILE_SECRET_KEY`, `CORS_ORIGINS`.
   - Vercel: `VITE_API_BASE`, `VITE_TURNSTILE_SITE_KEY`.
 - **Render Blueprint sync.** Services match by `name`. Confirm the dashboard service is `researchmind-api-sg` before syncing, or Render creates a duplicate.
-- **Keep-warm.** The Worker has a `*/10` cron that pings `/health/live`. The GitHub `keep-api-awake.yml` is manual-only, because GitHub throttled its schedule to every few hours. Cold starts can still take up to a minute.
+- **Keep-warm.** The Worker has no scheduled keep-awake ping. The GitHub `keep-api-awake.yml` is manual-only. The API starts on demand, and a cold start can take up to a minute.
 - **Neon cost.** The consumer polls every `QUEUE_POLL_SECONDS` (0.5) only while busy. When idle it waits `QUEUE_IDLE_POLL_SECONDS` (300), so Neon can scale to zero. Don't lower the idle value casually.
 - **DB outage at boot.** The API retries init in the background with 5→60 s backoff, and `/health/ready` reports 503 until it connects.
 - **Turnstile.** The siteverify hostname must be one of the `CORS_ORIGINS` hosts. A new console domain must be added to `CORS_ORIGINS`.
