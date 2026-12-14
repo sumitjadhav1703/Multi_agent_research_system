@@ -105,7 +105,6 @@ flowchart LR
   Console -->|REST + SSE| API["FastAPI on Render"]
   MCPClient[MCP client] --> Worker["Cloudflare MCP Worker"]
   Worker -->|guest bearer| API
-  Worker -. "cron */10 health ping" .-> API
   API --> Queue["In-process queue consumer"]
   Queue --> Graph["LangGraph research graph"]
   API --> DB[("Neon Postgres")]
@@ -135,7 +134,7 @@ curl -fsS https://researchmind-api-sg.onrender.com/api/v1/health/live
 curl -fsS https://researchmind-api-sg.onrender.com/api/v1/health/ready
 ```
 
-> Render Free sleeps when idle. A Cloudflare cron pings the API every 10 minutes to keep it warm, but a cold start can still take up to a minute. This is a portfolio demo, not a service with an SLA.
+> Render Free sleeps when idle. The demo starts on demand, and the first API request after inactivity can take up to a minute.
 
 **Try it:** open the [console](https://researchmind-console.vercel.app/app/), pass the Turnstile check, and ask one public, non-sensitive question. Watch the live run, then open **Report** and **Evidence**. Each guest identity gets one run.
 
