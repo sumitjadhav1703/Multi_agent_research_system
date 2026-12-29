@@ -65,6 +65,15 @@ def _exercise_upgrade(test: unittest.TestCase, engine: Engine) -> None:
                 VALUES (:entry, 'existing', 'owner', :calls, :now)
             """), [{"entry": str(i), "calls": calls, "now": now} for i, calls in enumerate([2, 3, None, -7])])
 
+            conn.execute(text("""
+                INSERT INTO job_events (id, job_id, sequence_id, event_type, payload, created_at)
+                VALUES ('evt', 'existing', 1, 'review.awaiting', '{}', :now)
+            """), {"now": now})
+            conn.execute(text("""
+                INSERT INTO research_reports (id, job_id, version, markdown, approval_state, created_at)
+                VALUES ('draft', 'existing', 1, 'Legacy draft', 'awaiting_review', :now)
+            """), {"now": now})
+
         script = (MIGRATIONS_DIR / _BUDGET_MIGRATION).read_text(encoding="utf-8")
         migration = root / _BUDGET_MIGRATION
         migration.write_text(script + "\nSELECT * FROM deliberately_missing_table;\n", encoding="utf-8")
@@ -178,6 +187,34 @@ class PostgresDurabilityTests(unittest.TestCase):
         engine = make_engine(self.url + "?options=-csearch_path%3Dupgrade_test")
         self.addCleanup(engine.dispose)
         _exercise_upgrade(self, engine)
+
+        # Exercise an actual database restart on the test-owned cluster.
+        engine.dispose()
+        initial.dispose()
+        subprocess.run(
+            ["pg_ctl", "-D", str(self._datadir), "-l", str(self._root / "server.log"),
+             "-m", "fast", "-w", "restart"],
+            check=True, capture_output=True, timeout=90,
+        )
+        self.assertEqual(apply_migrations(engine), [])
+        with engine.begin() as conn:
+            self.assertEqual(conn.scalar(text("SELECT count(*) FROM schema_migrations")), 3)
+            self.assertEqual(conn.execute(text("""
+                SELECT owner_id, status, model_attempts, elapsed_ms, active_since IS NOT NULL
+                FROM research_jobs WHERE id = 'existing'
+            """)).one(), ("owner", "review_required", 6, 500, True))
+            self.assertEqual(conn.execute(text("""
+                SELECT r.markdown, r.version, e.event_type, e.sequence_id
+                FROM research_reports r JOIN job_events e ON r.job_id = e.job_id
+                WHERE r.job_id = 'existing'
+            """)).one(), ("Legacy draft", 1, "review.awaiting", 1))
+            self.assertEqual(conn.scalars(text("""
+                SELECT llm_calls FROM usage_ledger WHERE job_id = 'existing' ORDER BY id
+            """)).all(), [2, 3, None, -7])
+            conn.execute(_OLD_INSERT, {"job": "after_restart", "now": utc_now()})
+            self.assertEqual(conn.execute(text("""
+                SELECT model_attempts, elapsed_ms, active_since FROM research_jobs WHERE id = 'after_restart'
+            """)).one(), (0, 0, None))
 
     def test_skip_locked_leases_two_jobs(self) -> None:
         engine = make_engine(self.url)
