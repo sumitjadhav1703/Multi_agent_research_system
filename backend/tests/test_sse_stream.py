@@ -168,6 +168,18 @@ class SseStreamTests(unittest.TestCase):
             self.assertIn("text/event-stream", response.headers["content-type"])
             return "".join(response.iter_text())
 
+    def test_review_sends_snapshot_then_closes(self) -> None:
+        with self.factory() as session:
+            job = session.get(ResearchJob, self.run_id)
+            job.status = "review_required"
+            job.finished_at = None
+            session.commit()
+        self.app.state.sse_max_polls = 1
+        events = _parse_sse(self._stream({"Authorization": f"Bearer {self.token}"}))
+        named = [item for item in events if item.get("event")]
+        self.assertEqual([item["event"] for item in named[-2:]], ["snapshot", "stream.closed"])
+        self.assertEqual(json.loads(named[-1]["data"])["status"], "review_required")
+
     def test_replays_events_snapshot_and_last_event_id(self) -> None:
         body = self._stream({"Authorization": f"Bearer {self.token}"})
         events = _parse_sse(body)

@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from backend.app.db.models import (
     EvidencePassage,
+    JobEvent,
     ResearchClaim,
     ResearchReport,
     ResearchSource,
@@ -32,15 +33,42 @@ def evidence_ids(raw: str) -> list[str]:
     return [str(item) for item in parsed[:40]]
 
 
-def build_snapshot(session: Session, run_id: str) -> dict[str, object]:
+_WARNING_CODES = {
+    "extraction_failed", "extraction_empty", "invalid_output", "verifier_unavailable",
+    "rate_limit", "model_budget", "writer_fallback", "provider_fallback", "grounding_rejected",
+}
+
+
+def _warning_codes(session: Session, run_id: str) -> list[str]:
+    # Never include raw checkpoint warnings, which can contain page text or URLs.
+    rows = session.scalars(select(JobEvent.payload).where(
+        JobEvent.job_id == run_id, JobEvent.event_type == "warning",
+    ).order_by(JobEvent.sequence_id))
+    codes = []
+    for payload in rows:
+        try:
+            data = json.loads(payload)
+        except (ValueError, TypeError):
+            continue
+        code = data.get("code") if isinstance(data, dict) else None
+        if isinstance(code, str) and code in _WARNING_CODES and code not in codes:
+            codes.append(code)
+    return codes
+
+
+def build_snapshot(
+    session: Session, run_id: str, *, include: set[str] | None = None,
+) -> dict[str, object]:
+    if include is None:
+        include = {"report", "sources", "passages", "claims", "usage", "warnings"}
     report = session.scalar(
         select(ResearchReport)
         .where(ResearchReport.job_id == run_id)
         .order_by(ResearchReport.version.desc())
-    )
-    sources = session.scalars(select(ResearchSource).where(ResearchSource.job_id == run_id)).all()
-    passages = session.scalars(select(EvidencePassage).where(EvidencePassage.job_id == run_id)).all()
-    claims = session.scalars(select(ResearchClaim).where(ResearchClaim.job_id == run_id)).all()
+    ) if "report" in include else None
+    sources = session.scalars(select(ResearchSource).where(ResearchSource.job_id == run_id)).all() if "sources" in include else []
+    passages = session.scalars(select(EvidencePassage).where(EvidencePassage.job_id == run_id)).all() if "passages" in include else []
+    claims = session.scalars(select(ResearchClaim).where(ResearchClaim.job_id == run_id)).all() if "claims" in include else []
     report_body = None
     if report is not None and report.markdown.strip():
         report_body = {
@@ -52,6 +80,7 @@ def build_snapshot(session: Session, run_id: str) -> dict[str, object]:
     return {
         "run_id": run_id,
         "wording": EVIDENCE_WORDING,
+        "warnings": _warning_codes(session, run_id) if "warnings" in include else [],
         "report": report_body,
         "sources": [
             {
@@ -86,7 +115,7 @@ def build_snapshot(session: Session, run_id: str) -> dict[str, object]:
             }
             for row in claims
         ],
-        "usage": run_usage(session, run_id),
+        "usage": run_usage(session, run_id) if "usage" in include else None,
     }
 
 

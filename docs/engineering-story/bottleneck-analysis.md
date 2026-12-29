@@ -21,7 +21,7 @@ Every row is grounded in V1 source under `v1/` unless marked otherwise. No inven
 | 9 | No quality benchmarks | No golden set in V1 | Scope | Absent under V1 | Cannot prove improvement | DeepEval + fixtures | Eval cost | **PARTIALLY** (harness + fixture-only judge run; V1/V2 scores NOT MEASURED) |
 | 10 | In-memory state | `session_state` / dict | Streamlit model | `v1/app.py` (`st.session_state`) | Restart/session loss | Neon jobs + checkpoints | DB dependency | **IMPLEMENTED** (V2) |
 | 11 | Interrupted jobs lost | No durable queue | No Postgres | Absence in V1 | Demo fragility | Lease + consumer | At-least-once LLM | **IMPLEMENTED** |
-| 12 | Shared provider rate limits | One Groq model; `max_retries=0` | Free-tier + UI owns pause | `v1/agents.py`; `PipelinePaused` | User cooldown UX | Multi-provider allowlist failover | Fallback still free-only | **IMPLEMENTED** (partial live verify) |
+| 12 | Shared provider rate limits | One Groq model; `max_retries=0` | Free-tier + UI owns pause | `v1/agents.py`; `PipelinePaused` | User cooldown UX | Multi-provider allowlist failover | Production Meta exception may incur cost | **IMPLEMENTED** (partial live verify) |
 | 13 | No global inference budgets | Unlimited starts if keys present | No server quota | V1 `v1/app.py` | Abuse / bill risk | One-use guest + daily/active caps | Cookie ≠ human | **IMPLEMENTED** (V2) |
 | 14 | No multi-user quota coord | Single browser session | No identity store | V1 | Cannot host public demo safely | `guest_identities` + Turnstile | Privacy/UX friction | **IMPLEMENTED** |
 | 15 | No persistent job mgmt | Sync script in Streamlit | Architecture | `v1/app.py` run path | Blocks UI; no replay | REST 202 + job row + SSE | More moving parts | **IMPLEMENTED** |

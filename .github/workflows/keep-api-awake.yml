@@ -1,10 +1,5 @@
-# Render Free spins down after ~15 minutes idle. A sleeping instance can hang
-# edge requests (TLS ok, 0-byte body, no app logs) until a redeploy. Ping live
-# health often enough that the student demo usually stays warm. This is a
-# demo keep-alive, not an SLA.
-# Manual only: GitHub throttles scheduled workflows to every few hours. The
-# scheduled ping is the Cloudflare Worker cron in mcp-server/wrangler.jsonc.
-name: Keep API awake
+# Manual process liveness check only. Leave scheduled keep-alives disabled.
+name: Check API liveness
 on:
   workflow_dispatch:
 permissions:

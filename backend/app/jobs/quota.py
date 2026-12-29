@@ -249,13 +249,20 @@ def refund_entitlement(session: Session, job: ResearchJob, *, now: str, reason: 
     entitlement.job_id = None
     entitlement.refunded_at = now
     entitlement.refund_reason = reason[:120]
-    release_daily_slot(session, now)
+    release_daily_slot(session, entitlement.consumed_at or job.created_at)
     return True
+
+
+def _visible(job: ResearchJob, cutoff: str | None) -> bool:
+    if cutoff is None or job.status in ACTIVE_STATUSES:
+        return True
+    timestamp = job.updated_at if job.status == "review_required" else job.created_at
+    return timestamp >= cutoff
 
 
 def get_owned_job(session: Session, job_id: str, owner_id: str) -> ResearchJob:
     job = session.get(ResearchJob, job_id)
-    if job is None or job.owner_id != owner_id:
+    if job is None or job.owner_id != owner_id or not _visible(job, session.info.get("retention_cutoff")):
         raise JobServiceError(404, "run_not_found", "Run not found.")
     return job
 
@@ -293,6 +300,8 @@ def request_review(
     owner_id: str,
     action: str,
     comments: str,
+    *,
+    max_active: int = 1,
 ) -> ResearchJob:
     if action not in {"approve", "revise", "reject"}:
         raise JobServiceError(422, "invalid_review", "Review action is not allowed.")
@@ -302,6 +311,11 @@ def request_review(
     if job.cancel_requested:
         raise JobServiceError(409, "cancel_requested", "This run was cancelled.")
     now = utc_now()
+    if not _lock_quota_guard(session):
+        raise JobServiceError(503, "quota_unavailable", "Quota is unavailable.")
+    active = session.scalar(select(func.count()).select_from(ResearchJob).where(ResearchJob.status.in_(ACTIVE_STATUSES)))
+    if int(active or 0) >= max_active:
+        raise JobServiceError(429, "global_active_limit", "Another run is active. Retry review shortly.")
     # attempts restarts: review cycles must not use up max_attempts, or the
     # resumed job could never lease again and would hold the global slot.
     resumed = session.execute(
@@ -366,12 +380,15 @@ def usage_snapshot(
     runs = session.scalars(
         select(ResearchJob).where(ResearchJob.owner_id == identity_id).order_by(ResearchJob.created_at)
     ).all()
+    runs = [job for job in runs if _visible(job, session.info.get("retention_cutoff"))]
     daily = 0
     if guard is not None and guard.daily_window == utc_day(now):
         daily = guard.daily_count
     # Owner-scoped ledger totals only. Missing provider usage stays null (not zero).
     ledger_rows = session.scalars(
-        select(UsageLedger).where(UsageLedger.identity_id == identity_id)
+        select(UsageLedger).where(
+            UsageLedger.identity_id == identity_id, UsageLedger.job_id.in_([job.id for job in runs])
+        )
     ).all()
     prompt_tokens = sum_optional_ints([row.prompt_tokens for row in ledger_rows])
     completion_tokens = sum_optional_ints([row.completion_tokens for row in ledger_rows])
@@ -429,7 +446,7 @@ def _reuse_or_conflict(session: Session, row: IdempotencyKey, digest: str) -> Re
             "Idempotency-Key was already used for a different request.",
         )
     job = session.get(ResearchJob, row.job_id)
-    if job is None:
+    if job is None or not _visible(job, session.info.get("retention_cutoff")):
         raise JobServiceError(409, "idempotency_conflict", "Idempotency-Key does not match a stored run.")
     return job
 

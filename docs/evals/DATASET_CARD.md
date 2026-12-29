@@ -24,6 +24,12 @@ Static URL safety does not resolve DNS and does not replace the connect-time che
 
 ## Deterministic command
 
+Run `PYTHONPATH=. python -m evals.cli deterministic` for the full offline self-check. It evaluates the original 20 fixtures covering seven question IDs, plus 25 controls built from reference paraphrases for the remaining IDs. These controls exercise evaluator behavior and use synthetic dates. They provide no independent evidence of model quality. Explicit `--runs` evaluates only the supplied file. The judge continues to default to the original 20 fixtures.
+
+Each saved run needs printable `run_id` and `case_id` strings and a non-empty `report_text`. Run IDs must be unique and case IDs must exist in the dataset. Include the source, passage and claim records for evidence checks. The evaluator reads `usage.llm_calls` against `budgets.max_model_calls` and accepts the older fixture fields in `usage`. Missing usage remains unknown. Only rows marked `system: fixture` can declare expected issues.
+
+To check the historical input alone, use the following command.
+
 ```text
 PYTHONPATH=. python -m evals.cli deterministic \
   --dataset evals/dataset/golden_v0.jsonl \
@@ -47,17 +53,17 @@ PYTHONPATH=. python evals/fixtures/make_runs.py
 
 Export `META_API_KEY` (aliases `MODEL_API_KEY`, `LLAMA_API_KEY`) in the process environment. The command sets `DEEPEVAL_DISABLE_DOTENV=1`, `DEEPEVAL_TELEMETRY_OPT_OUT=1`, and `LITELLM_MODE=PRODUCTION` before import so DeepEval and LiteLLM do not read a `.env` file. Do not print those keys.
 
-Keep DeepEval out of the project virtualenv. The unit test that expects exit code 3 runs with that interpreter and a clean `PYTHONPATH`. Install the judge extra in a separate environment. `deepeval==4.3.3` does not depend on LiteLLM, and `LiteLLMModel` imports it only when a completion runs, so `evals/requirements.txt` also pins `litellm==1.108.2` (the backend pin).
+Install the optional judge extra in a separate environment. The constructor test runs only when that interpreter has DeepEval installed. `deepeval==4.3.3` does not depend on LiteLLM, and `LiteLLMModel` imports it only when a completion runs, so `evals/requirements.txt` also pins `litellm==1.115.1` (the backend pin).
 
 ```text
-uv venv /tmp/rm_eval_judge --python python3.13
-uv pip install --python /tmp/rm_eval_judge/bin/python -r evals/requirements.txt
+uv venv evals/.venv --python python3.13
+uv pip install --python evals/.venv/bin/python -r evals/requirements.txt
 ```
 
 Constructor check, no model call and no scores:
 
 ```text
-RM_EVAL_JUDGE=1 PYTHONPATH=. /tmp/rm_eval_judge/bin/python -m evals.cli judge \
+RM_EVAL_JUDGE=1 PYTHONPATH=. evals/.venv/bin/python -m evals.cli judge \
   --confirm-offline \
   --dry-run \
   --runs evals/fixtures/runs.json \
@@ -67,7 +73,7 @@ RM_EVAL_JUDGE=1 PYTHONPATH=. /tmp/rm_eval_judge/bin/python -m evals.cli judge \
 A real judge call, still offline from the public API, and only against saved run artifacts (this does not start a research job):
 
 ```text
-RM_EVAL_JUDGE=1 PYTHONPATH=. /tmp/rm_eval_judge/bin/python -m evals.cli judge \
+RM_EVAL_JUDGE=1 PYTHONPATH=. evals/.venv/bin/python -m evals.cli judge \
   --confirm-offline \
   --runs path/to/saved-runs.json \
   --output evals/results/judge.json

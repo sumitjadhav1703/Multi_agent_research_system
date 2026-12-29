@@ -31,7 +31,7 @@ From `DEFAULT_FREE_ALLOWLIST` in `backend/app/core/config.py`:
 | `groq/openai/gpt-oss-120b` | planner / writer primary, verifier fallback, eval_judge | Live JSON probe pass 2026-11-11 (1.2 s) |
 | `groq/openai/gpt-oss-20b` | researcher primary | Live pass; separate Groq rate-limit bucket from 120b. Reasoning model: needs the 2000-token budget. |
 | `openrouter/nvidia/nemotron-3.5-super-vl:free` | verifier primary; planner / researcher / writer fallback | Live JSON probe pass 2026-11-11 (2.2 s). OpenRouter `:free`: 20 req/min, 50 req/day (1,000 after a one-time $10 purchase). |
-| `meta/muse-spark-1.3-contributor` | paid last resort for every role (owner-approved, `META_LAST_RESORT_ENABLED=true`) | Live pass 2026-11-11; runs only after a role's free primary and fallback both fail |
+| `meta/muse-spark-1.3-contributor` | approved production research fallback only | Live pass 2026-11-11; runs only after a role's free primary and fallback both fail |
 | `mock/free-model` | in the code default allowlist; omitted from `render.yaml`'s production list | `USE_MOCK_PROVIDER=true` |
 
 Dropped 2026-11-11: `gemini/*` (503s and timeouts; free tier cut to ~20–100 req/day) and `mistral/*` (429s on the free Experiment tier). `openrouter/meta-llama/llama-3.2-3b-instruct:free` no longer exists on OpenRouter.
@@ -50,7 +50,7 @@ Dropped 2026-11-11: `gemini/*` (503s and timeouts; free tier cut to ~20–100 re
 | writer | `rm-writer` | groq/openai/gpt-oss-120b | openrouter/nvidia/nemotron-3.5-super-vl:free |
 | eval_judge | `rm-eval-judge` | groq/openai/gpt-oss-120b | none |
 
-`eval_judge` is only the in-app alias; the offline DeepEval judge uses `meta/muse-spark-1.3-contributor` (`evals/__init__.py`). Fallbacks must also be on the allowlist. When a role's free primary and fallback both fail, the owner-approved paid Meta Muse last resort runs; if it also fails, stop safely and preserve completed stages/events. No other paid model is ever used.
+`eval_judge` is only the in-app alias; the offline DeepEval judge uses `meta/muse-spark-1.3-contributor` (`evals/__init__.py`). Fallbacks must also be on the allowlist. Meta is rejected as an ordinary role route. The application can try the approved Meta exception once after both free deployments fail transiently. Authentication errors, invalid requests and malformed content do not authorize paid escalation.
 
 ---
 
@@ -84,19 +84,19 @@ Research date: **2026-11-08**. Official dashboards remain authoritative.
 |---|---|---|
 | Model aliases | `ROLE_ALIASES` | IMPLEMENTED |
 | Capability validation | Startup allowlist + paid markers; runtime JSON parse | PARTIAL (no full tool/json-mode matrix) |
-| Retry policy | Default 0 router retries | IMPLEMENTED |
+| Retry policy | Router retries disabled. The client counts each attempt, including any configured retries | IMPLEMENTED |
 | Timeout | `LITELLM_REQUEST_TIMEOUT` default 45s | IMPLEMENTED |
 | Rate-limit handling | Error mapping in `ModelClient`; job may fail/pause path | IMPLEMENTED |
 | Circuit breakers | Rely on LiteLLM Router deployment health where configured; app keeps fallbacks minimal | PARTIAL |
 | Fallback conditions | Only configured allowlisted hop; an empty provider reply also falls back to the role fallback model | IMPLEMENTED · VERIFIED offline |
-| Meta last resort | One post-chain call to `META_LAST_RESORT_MODEL` only when `META_LAST_RESORT_ENABLED=true`, a Meta key is set, and the model is allowlisted; off in `render.yaml` | IMPLEMENTED (optional) |
+| Meta last resort | Production only. The Render blueprint enables the exception. A key, the approved allowlisted Muse ID, two transient free failures and remaining budget are required | IMPLEMENTED (optional) |
 | Token tracking | Usage ledger; null stays null; tokens are counted after failed calls | IMPLEMENTED · VERIFIED |
 | Cost estimates | List-price when measured; null/unknown when not | IMPLEMENTED |
-| Failure recovery | Persist events; no paid escape hatch | IMPLEMENTED |
+| Failure recovery | Persist events and restrict paid escalation to the exception above | IMPLEMENTED |
 
 ### Hard rules (SoT)
 
-1. No automatic paid-provider fallback.  
+1. Keep the two ordinary routes free. Enforce the separate production-only Meta gate.
 2. Only explicitly approved models.  
 3. Quota exhaustion must not trigger uncontrolled retries.  
 4. Failed provider must not silently switch to unapproved model.  

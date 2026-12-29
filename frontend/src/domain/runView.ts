@@ -75,14 +75,14 @@ const STAGES: {
     id: "evidence",
     label: "Evidence",
     blurb: "Extract passages",
-    start: ["worker.completed"],
-    done: ["evidence.extracted"],
+    start: ["extract.started", "worker.completed"],
+    done: ["extract.completed"],
   },
   {
     id: "verify",
     label: "Verify",
     blurb: "Check claims",
-    start: ["evidence.extracted"],
+    start: ["verify.started"],
     done: [], // finishes when the writer starts
   },
   {
@@ -138,17 +138,28 @@ export function mergeEvents(current: readonly RunEvent[], incoming: readonly Run
 }
 
 export function stageStates(events: readonly RunEvent[], status: string): StageView[] {
-  const types = new Set(events.map((event) => event.type));
+  // Follow-ups and revisions revisit earlier stages. A completion from
+  // the previous wave must not finish a stage that just restarted.
+  const types = events.map((event) => event.type);
+  const last = (names: string[]) => Math.max(-1, ...names.map((name) => types.lastIndexOf(name)));
+  const researching = status === "running" && workerCards(events).some((card) => card.state === "started");
+  const legacy = !types.includes("extract.started");
   return STAGES.map((stage, index) => {
-    const failed = (stage.fail ?? []).some((type) => types.has(type));
-    const laterStarted = STAGES.slice(index + 1).some((next) =>
-      [...next.start, ...next.done].some((type) => types.has(type)),
-    );
-    const finished = stage.done.some((type) => types.has(type)) || laterStarted;
+    const start = last(stage.start);
+    const done = last(stage.done);
+    const failed = last(stage.fail ?? []);
+    const later = last(STAGES.slice(index + 1).flatMap((next) => [...next.start, ...next.done]));
     let state: StageState = "pending";
-    if (finished) state = "done";
-    else if (failed) state = "failed";
-    else if (stage.start.some((type) => types.has(type))) state = "active";
+    if (Math.max(done, later) > Math.max(start, failed)) state = "done";
+    else if (failed > start) state = "failed";
+    else if (start >= 0) state = "active";
+    if (researching && stage.id === "workers") state = "active";
+    if (researching && stage.id === "sources" && start >= 0) state = "active";
+    if (researching && index > 2) state = "pending";
+    if (legacy && types.includes("evidence.extracted") && !researching) {
+      if (stage.id === "evidence") state = "done";
+      if (stage.id === "verify" && later < 0) state = "active";
+    }
     if (stage.id === "review" && status === "review_required") state = "active";
     return { id: stage.id, label: stage.label, blurb: stage.blurb, state };
   });
@@ -268,14 +279,17 @@ export function insufficientEvidence(events: readonly RunEvent[], snapshot: Arti
   return verified.length > 0 && verified.every((event) => event.payload.status === "insufficient");
 }
 
-export function providerNotice(events: readonly RunEvent[]): string | null {
-  for (const event of events) {
-    const code = typeof event.payload.code === "string" ? event.payload.code : "";
-    if (event.type === "warning" && /rate|fallback/i.test(code)) return code;
-    if (event.payload.fallback === true) return "provider fallback";
-  }
-  return null;
-}
+const WARNING_TEXT = new Map([
+  ["extraction_failed", "Claim extraction failed. The saved excerpts are available for review."],
+  ["extraction_empty", "The model extracted no usable claims from a set of passages."],
+  ["verifier_unavailable", "Verification was incomplete. Treat unverified claims with caution."],
+  ["grounding_rejected", "A verdict lacked a matching passage and was marked insufficient."],
+  ["invalid_output", "A model returned an incomplete or invalid response."],
+  ["writer_fallback", "The report used the saved evidence after the writer failed."],
+  ["model_budget", "This run reached its model call limit."],
+  ["rate_limit", "A provider reached its rate limit."],
+  ["provider_fallback", "A fallback model handled part of this run."],
+]);
 
 export function runBanners(input: {
   run: ResearchRun;
@@ -310,7 +324,13 @@ export function runBanners(input: {
         "At least one research worker failed. Saved sources stay visible. A failed worker is not a verified result.",
     });
   }
-  if (insufficientEvidence(input.events, input.snapshot)) {
+  const codes = new Set(input.snapshot?.warnings ?? []);
+  for (const event of input.events) {
+    if (event.type === "warning" && typeof event.payload.code === "string") codes.add(event.payload.code);
+    if (event.payload.fallback === true) codes.add("provider_fallback");
+  }
+  const incomplete = codes.has("extraction_failed") || codes.has("verifier_unavailable");
+  if (!incomplete && insufficientEvidence(input.events, input.snapshot)) {
     const hasProvisional = Boolean(
       input.snapshot?.report?.markdown &&
         /^##\s*Provisional answer/im.test(input.snapshot.report.markdown),
@@ -324,13 +344,13 @@ export function runBanners(input: {
         : "Stored passages do not support a stronger claim. This is not an absolute fact-check.",
     });
   }
-  const notice = providerNotice(input.events);
-  if (notice) {
+  const notices = [...WARNING_TEXT].filter(([code]) => codes.has(code)).map(([, text]) => text);
+  if (notices.length) {
     banners.push({
       id: "provider",
       tone: "warning",
-      title: "Provider warning",
-      detail: notice,
+      title: incomplete ? "Assessment incomplete" : "Research warning",
+      detail: notices.join(" "),
     });
   }
   return banners;

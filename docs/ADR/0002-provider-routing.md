@@ -16,6 +16,8 @@ Use the **LiteLLM Python SDK `Router` inside FastAPI** (not a separate LiteLLM P
 - After that free chain is exhausted (timeout / rate-limit / unavailable), `ModelClient` may make **one** post-chain call to `META_LAST_RESORT_MODEL` (default `meta/muse-spark-1.3-contributor`) when `META_API_KEY` (or aliases) is set and last-resort is not disabled. Meta is **not** on the free allowlist and is not a role primary/fallback.
 - `USE_MOCK_PROVIDER=true` for CI / offline tests
 
+**Current enforcement.** Meta remains in the configured allowlist for compatibility but cannot be selected as an ordinary primary or fallback. Only the approved Muse model is eligible for a paid production call after transient failures on both free deployments. The exception also requires explicit enablement, credentials and remaining budget. Every attempt, including a retry, consumes a slot.
+
 ## Consequences
 
 - Provider/model changes do not require graph/node edits.

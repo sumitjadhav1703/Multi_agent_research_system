@@ -31,7 +31,7 @@ from backend.app.db.models import (
     ResearchSource,
     UsageLedger,
 )
-from backend.app.jobs.retention import purge_expired_data, retention_due
+from backend.app.jobs.retention import next_cleanup_delay, purge_expired_data, retention_due
 from backend.app.jobs.timeutil import add_days, add_seconds, utc_now
 from backend.tests.helpers import mock_settings
 
@@ -49,6 +49,13 @@ class RetentionTests(unittest.TestCase):
         self.engine.dispose()
         self._tmp.cleanup()
         clear_settings_cache()
+
+    def test_expiration_shortens_the_request_cleanup_interval(self) -> None:
+        self._seed_job(created_at=add_seconds(add_days(utc_now(), -2), 120), with_artifacts=False)
+        with self.factory() as session:
+            delay = next_cleanup_delay(session, retention_days=2, interval_seconds=3600)
+            self.assertGreater(delay, 0)
+            self.assertLessEqual(delay, 120)
 
     def test_purges_jobs_older_than_two_days_and_keeps_recent(self) -> None:
         now = utc_now()

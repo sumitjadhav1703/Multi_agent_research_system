@@ -74,7 +74,7 @@ class HttpTurnstileVerifier:
         self.allowed_hostnames = allowed_hostnames
 
     def verify(self, token: str, remote_ip: str | None) -> bool:
-        if not token or not self.secret:
+        if not token or len(token) > 2048 or not self.secret:
             return False
         payload = {"secret": self.secret, "response": token}
         if remote_ip:
@@ -93,9 +93,9 @@ class HttpTurnstileVerifier:
                 client.close()
         if not (isinstance(body, dict) and body.get("success") is True):
             return False
-        # A token solved on another site is not ours. A missing hostname is not a failure.
+        # A token solved on another site is not ours.
         hostname = body.get("hostname")
-        if self.allowed_hostnames and isinstance(hostname, str) and hostname.lower() not in self.allowed_hostnames:
+        if self.allowed_hostnames and (not isinstance(hostname, str) or hostname.lower() not in self.allowed_hostnames):
             return False
         return True
 

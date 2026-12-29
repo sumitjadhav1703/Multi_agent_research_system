@@ -146,6 +146,8 @@ describe("run view", () => {
   });
 
   it("turns citation ids into links", () => {
+    const linked = "[ev_sq1_1](#cite-ev_sq1_1)";
+    expect(linkCitations(linked, ["ev_sq1_1"])).toBe(linked);
     expect(linkCitations("See ev_sq1_1.", ["ev_sq1_1"])).toContain("](#cite-ev_sq1_1)");
   });
 
@@ -175,6 +177,39 @@ describe("run view", () => {
     expect(sourcesSeenCount(events, null)).toBe(1);
     expect(sourcesSeenCount([], 3)).toBe(3);
     expect(sourcesSeenCount(events, 2)).toBe(2);
+  });
+
+  it("keeps the worker stage active until both workers finish", () => {
+    const events = [
+      event(1, "worker.started", { subquestion_ids: ["sq1", "sq2"] }),
+      event(2, "source.discovered", { source_id: "s" }),
+      event(3, "worker.completed", { subquestion_id: "sq1" }),
+    ];
+    const states = () => Object.fromEntries(stageStates(events, "running").map((stage) => [stage.id, stage.state]));
+    expect(states()).toMatchObject({ workers: "active", sources: "active", evidence: "pending" });
+    events.push(event(4, "worker.completed", { subquestion_id: "sq2" }), event(5, "extract.started"));
+    expect(states()).toMatchObject({ workers: "done", evidence: "active", verify: "pending" });
+    events.push(event(6, "extract.completed"), event(7, "verify.started"));
+    expect(states()).toMatchObject({ evidence: "done", verify: "active" });
+    events.push(event(8, "worker.started", { subquestion_ids: ["followup"] }));
+    expect(states()).toMatchObject({ workers: "active", verify: "pending" });
+  });
+
+  it("explains unavailable verification separately from insufficient evidence and hides unknown codes", () => {
+    const banners = runBanners({
+      run: run("review_required"), connection: "closed",
+      events: [event(1, "claim.verified", { count: 0 }), event(2, "warning", { code: "arbitrary text" })],
+      snapshot: {
+        run_id: "run-1", wording: "", report: null, sources: [], passages: [], claims: [],
+        warnings: ["verifier_unavailable"], usage: {
+          llm_calls: null, prompt_tokens: null, completion_tokens: null, total_tokens: null,
+          search_calls: null, estimated_cost_usd: null,
+        },
+      },
+    });
+    expect(banners.map((b) => b.title)).toContain("Assessment incomplete");
+    expect(banners.map((b) => b.id)).not.toContain("insufficient");
+    expect(JSON.stringify(banners)).not.toContain("arbitrary text");
   });
 
   it("counts used revisions from review.resumed events", () => {

@@ -52,8 +52,8 @@ Free Render Postgres expires ~30 days — **rejected** in favor of Neon.
 ### Job durability pattern — IMPLEMENTED
 
 1. `POST` run inserts `research_jobs` + idempotency key; returns 202.  
-2. Lifespan `QueueConsumer` leases with `FOR UPDATE SKIP LOCKED`.  
-3. Heartbeats; expired leases and stranded jobs recover periodically; a lost lease stops the graph.  
+2. The first database-backed request prepares the store and starts the consumer. It leases with `FOR UPDATE SKIP LOCKED`.
+3. Heartbeats renew leases. A pending lease expiry can wake recovery. An empty queue waits without polling.
 4. LangGraph checkpoints in Postgres.  
 5. Events append for SSE replay.  
 6. Restart mid-LLM → at-least-once (documented).  
@@ -145,7 +145,7 @@ Secrets stay in host dashboards — never in git.
 
 | Risk | Mitigation |
 |---|---|
-| Render sleep | Banner in UI; Neon durability; Worker cron pings `/api/v1/health/live` every 10 min (`mcp-server/wrangler.jsonc`); `keep-api-awake.yml` is manual-only because GitHub throttled its schedule |
+| Render sleep | No scheduled keep-awake pings. Expect a cold start. Use liveness for process checks and readiness only when a database wake is intended. |
 | Neon scale-to-zero + Render wake | Compounded latency — NOT MEASURED |
 | Single Uvicorn worker | Simplicity; no HA |
 | Free provider churn (OpenRouter/NVIDIA limits) | Live smoke before demos; swap models by env |

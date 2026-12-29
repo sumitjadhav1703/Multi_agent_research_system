@@ -31,7 +31,7 @@ Owner context: this is a resume and portfolio project on free-tier hosting. Hone
 2. **Free models first.**
    - `ALLOW_PAID_MODELS` stays `false`, and every role model must be in `FREE_MODEL_ALLOWLIST`.
    - Role primaries and fallbacks are free models. Don't add a paid model to them.
-   - The only paid model is the owner-approved Meta Muse last resort (`META_LAST_RESORT_ENABLED=true` in production). It runs only after a role's free primary and fallback both fail.
+   - The only paid model is the owner-approved Meta Muse last resort (`META_LAST_RESORT_ENABLED=true` in production). Both free deployments must fail transiently and the run must have remaining budget. Local live mode cannot use it.
 3. **One worker.**
    - `WEB_CONCURRENCY` must be `1`, because each Uvicorn worker starts its own queue consumer.
    - `infra/docker-entrypoint.sh` refuses any other value.
@@ -74,11 +74,11 @@ Health checks:
    - `backend/app/jobs/quota.py` checks the entitlement, the global active cap and the daily cap, inserts a `queued` job, then wakes the consumer.
    - Returns `202`.
 3. **Consume.**
-   - `backend/app/jobs/consumer.py` (a thread started in the FastAPI lifespan) leases the job with `lease.py`: `FOR UPDATE SKIP LOCKED` on Postgres, an equivalent on SQLite.
+   - `backend/app/jobs/consumer.py` (a thread started on first database access) leases the job with `lease.py`: `FOR UPDATE SKIP LOCKED` on Postgres, an equivalent on SQLite.
    - It heartbeats the lease. If the lease is lost, the graph stops early.
 4. **Execute.**
    - `jobs/executor.py` builds the graph context and runs `graph/runner.py`.
-   - The runner streams graph steps and checks the wall-clock deadline and lease-loss between steps.
+   - The runner saves custom progress events during graph steps and checks the wall-clock deadline and lease-loss between steps.
 5. **Graph** (`graph/builder.py`, nodes in `graph/nodes.py`):
    `validate → plan → schedule → worker (≤2 parallel, Send) → merge → extract_claims → verify → evidence_gate → write → validate_citations → human_review → complete`, plus a `fail` node.
    - `evidence_gate` can loop back to `schedule` once for a follow-up search. This happens only when a source slot is free, and only for new URLs.
@@ -90,7 +90,7 @@ Health checks:
 7. **Stream.** `api/v1/stream.py` serves SSE:
    - It replays saved events, then sends new events and a `snapshot` when state changes.
    - Heartbeat every 15 s, streams capped at 15 min (`stream.closed` with a reconnect hint), `Last-Event-ID` resume.
-   - The stream closes on terminal runs.
+   - The stream closes on terminal runs and at review. It resumes after a review action.
 
 Statuses:
 - Active: `queued`, `running`. Paused: `review_required`.
@@ -98,7 +98,7 @@ Statuses:
 
 Event types:
 - From the graph: `run.accepted`, `planner.started`/`completed`, `worker.started`/`failed`/`completed`, `source.discovered`, `evidence.extracted`, `claim.verified`, `writer.started`, `review.*`, `usage.updated`, `warning`.
-- From jobs: `run.queued`, `run.completed`, `run.failed`, `run.cancelled`, `review.requested`.
+- From jobs: `run.queued`, `run.running`, `run.completed`, `run.failed`, `run.cancelled`, `review.requested`.
 - Grep `emit(` and `_append_event` for the exact set.
 
 Model roles (LiteLLM aliases, `providers/router_factory.py`):
@@ -126,7 +126,7 @@ Each role has a primary and a `-fallback` model. Empty content from the primary 
 | Search / fetch | `backend/app/research/retrieval.py` (Tavily), `research/fetch.py` (page scrape), `security/egress_fetch.py` (SSRF dial) |
 | Models, fallbacks, allowlist | `backend/app/providers/*`, `core/config.py`, `render.yaml` env |
 | Queue, leases, quotas, retention | `backend/app/jobs/*` |
-| DB schema | new file in `backend/migrations/` (idempotent SQL, applied at boot by `db/migrate.py`) + `backend/app/db/models.py` |
+| DB schema | new file in `backend/migrations/` (versioned SQL, applied once on first database access by `db/migrate.py`) + `backend/app/db/models.py` |
 | Logging / tracing / redaction | `backend/app/observability/*` |
 | Cost estimate | `backend/app/cost_estimate.py` (approximate list price, not an invoice) |
 | Console pages | `frontend/src/pages/*` (routes in `App.tsx`: `/`, `/runs/:id`, `/runs/:id/report`, `/runs/:id/evidence`, `/evaluation`, `/usage`) |
@@ -209,7 +209,7 @@ Live checks (they need real keys and are never run in CI): `backend/scripts/live
 ## 8. Deploy and operations
 
 - **Auto-deploys on merge to `main`:**
-  - Render (API): `render.yaml` sets `autoDeployTrigger: commit`. Migrations run at boot.
+  - Render (API): `render.yaml` sets `autoDeployTrigger: commit`. Migrations run on first database access.
   - Vercel (console): `vercel.json`.
   - MCP Worker: `.github/workflows/deploy-mcp-worker.yml`, on changes under `mcp-server/**`. It needs the GitHub secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`.
 - **Where secrets live:**
@@ -217,8 +217,8 @@ Live checks (they need real keys and are never run in CI): `backend/scripts/live
   - Vercel: `VITE_API_BASE`, `VITE_TURNSTILE_SITE_KEY`.
 - **Render Blueprint sync.** Services match by `name`. Confirm the dashboard service is `researchmind-api-sg` before syncing, or Render creates a duplicate.
 - **Keep-warm.** The Worker has no scheduled keep-awake ping. The GitHub `keep-api-awake.yml` is manual-only. The API starts on demand, and a cold start can take up to a minute.
-- **Neon cost.** The consumer polls every `QUEUE_POLL_SECONDS` (0.5) only while busy. When idle it waits `QUEUE_IDLE_POLL_SECONDS` (300), so Neon can scale to zero. Don't lower the idle value casually.
-- **DB outage at boot.** The API retries init in the background with 5→60 s backoff, and `/health/ready` reports 503 until it connects.
+- **Neon cost.** An empty queue sleeps until signalled. Keep scheduled wakeups disabled, including cleanup. Database-backed visits trigger initialization, retry and retention. Liveness must stay database-free.
+- **DB outage.** A later database request retries initialization after backoff. Readiness reports 503 while storage is unavailable.
 - **Turnstile.** The siteverify hostname must be one of the `CORS_ORIGINS` hosts. A new console domain must be added to `CORS_ORIGINS`.
 - **Empty or no-answer live runs** usually mean a provider is down or mock mode is on. Run the capability matrix before claiming a live provider path works.
 - **After any deploy,** check `/health/ready`, load `/app`, and do one guest run in a browser.
@@ -284,7 +284,7 @@ Check `docs/RISK_REGISTER.md` and `docs/BUG_INVENTORY.md` for the full list.
 
 - [ ] The relevant suites pass locally, and the counts are not lower than the baseline without a reason.
 - [ ] No secret in the diff. `.env` untouched.
-- [ ] Caps and the free-only rule still hold.
+- [ ] Caps, free role routes and production-only last-resort gates still hold.
 - [ ] Docs that describe the changed behavior are updated: README, this file, the risk and bug docs.
 - [ ] Changes are on a branch with a PR, and CI is green (6 jobs).
 - [ ] After merge: Render, Vercel and the Worker have deployed, `/health/ready` returns 200, `/app` loads, and one browser guest run works.

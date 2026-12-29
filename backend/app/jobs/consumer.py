@@ -12,11 +12,15 @@ import threading
 from collections.abc import Callable
 from typing import Any, Protocol
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
+
+from backend.app.db.models import ResearchJob
 
 from backend.app.jobs.executor import LEASE_LOST, ExecutionResult
 from backend.app.jobs.lease import heartbeat, lease_next, recover_expired_leases
-from backend.app.jobs.persist import finalize_job
+from backend.app.jobs.persist import finalize_job, signal_change
+from backend.app.jobs.quota import _append_event
 from backend.app.jobs.retention import retention_due, run_retention_pass
 from backend.app.jobs.timeutil import utc_now
 from backend.app.observability import emit, error_class, start_span
@@ -42,6 +46,8 @@ def process_one(
     session = session_factory()
     try:
         job_id = lease_next(session, worker_id=worker_id, now=utc_now(), lease_seconds=lease_seconds)
+        if job_id:
+            _append_event(session, job_id, "run.running", {"status": "running"}, utc_now())
         session.commit()
     except Exception:
         session.rollback()
@@ -51,6 +57,7 @@ def process_one(
     if job_id is None:
         return None
 
+    signal_change()
     with start_span("job.execute", job_id=job_id) as span:
         result = _execute_leased(session_factory, executor, worker_id, lease_seconds, heartbeat_seconds, job_id)
         span.set(
@@ -74,8 +81,9 @@ def _execute_leased(
 
     def _beat() -> None:
         while not stop.wait(max(heartbeat_seconds, 0.05)):
-            beat = session_factory()
+            beat = None
             try:
+                beat = session_factory()
                 owned = heartbeat(
                     beat,
                     job_id=job_id,
@@ -88,10 +96,11 @@ def _execute_leased(
                     lost.set()  # the runner stops between graph steps
                     return
             except Exception:
-                beat.rollback()
+                lost.set()
                 emit("job.heartbeat_failed", {"error.class": "database_error"}, level=logging.ERROR)
+                return
             finally:
-                beat.close()
+                _close_session(beat)
 
     beater = threading.Thread(target=_beat, name=f"heartbeat-{job_id[:8]}", daemon=True)
     beater.start()
@@ -110,7 +119,9 @@ def _execute_leased(
         LEASE_LOST.reset(token)
         stop.set()
         beater.join(timeout=1)
-    finalize_job(session_factory, job_id, result, worker_id=worker_id)
+    # A lost or unverifiable lease belongs to recovery, even if the provider returned.
+    if not lost.is_set() and result.error_code != "lease_lost":
+        finalize_job(session_factory, job_id, result, worker_id=worker_id)
     return result
 
 
@@ -136,16 +147,16 @@ class QueueConsumer:
         self.lease_seconds = lease_seconds
         self.heartbeat_seconds = heartbeat_seconds
         self.poll_seconds = poll_seconds
-        # Idle wait between lease attempts. wake() cuts it short; None keeps the fast poll.
+        # Legacy idle setting only caps error retry latency. Empty queues sleep until signalled.
         self.idle_poll_seconds = poll_seconds if idle_poll_seconds is None else idle_poll_seconds
         self.retention_enabled = retention_enabled
         self.retention_days = retention_days
         self.retention_interval_seconds = retention_interval_seconds
         self.retention_batch_size = retention_batch_size
         self._last_retention_at: str | None = None
-        self._last_recover_at: str | None = None
         self._stop = threading.Event()
         self._wake = threading.Event()
+        self.needs_retry = False
         self._thread: threading.Thread | None = None
 
     def start(self) -> None:
@@ -161,6 +172,9 @@ class QueueConsumer:
             thread.start()
             self._thread = thread
             _running_consumer = self
+
+    def is_alive(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
 
     def wake(self) -> None:
         """Poll now instead of waiting out the idle interval (new or resumed job)."""
@@ -237,50 +251,53 @@ class QueueConsumer:
             self._last_retention_at = now
             _close_session(session)
 
-    def maybe_recover(self) -> None:
-        """Recover expired or stranded jobs at most once per idle interval."""
-        now = utc_now()
-        if retention_due(last_run_at=self._last_recover_at, interval_seconds=int(self.idle_poll_seconds), now=now):
-            self._last_recover_at = now
-            self.recover()
+    def _next_wake(self) -> float | None:
+        """Sleep indefinitely unless an existing lease or delayed job needs attention."""
+        from datetime import datetime
+
+        with self.session_factory() as session:
+            rows = session.execute(
+                select(ResearchJob.lease_expires_at, ResearchJob.next_attempt_at)
+                .where(ResearchJob.status.in_(("queued", "running")))
+            ).all()
+        if not rows:
+            return None
+        now = datetime.fromisoformat(utc_now())
+        due = min(max((datetime.fromisoformat(t) for t in row if t), default=now) for row in rows)
+        return max(self.poll_seconds, (due - now).total_seconds())
 
     def _loop(self) -> None:
-        try:
-            self.recover()
-        except Exception as exc:
-            emit("job.lease_recovery_failed", {"error.class": error_class(exc)}, level=logging.ERROR)
-        try:
-            self.maybe_purge_retention(force=True)
-        except Exception as exc:
-            emit("retention.failed", {"error.class": error_class(exc)}, level=logging.ERROR)
-        self._last_recover_at = utc_now()
+        failures = 0
         while not self._stop.is_set():
-            worked = False
-            failed = False
+            # Clear before draining: a wake during a query must survive until wait().
+            self._wake.clear()
             try:
-                self.maybe_recover()
+                self.recover()
                 self.maybe_purge_retention()
-                worked = (
-                    process_one(
-                        session_factory=self.session_factory,
-                        executor=self.executor,
-                        worker_id=self.worker_id,
-                        lease_seconds=self.lease_seconds,
-                        heartbeat_seconds=self.heartbeat_seconds,
-                    )
-                    is not None
-                )
+                while not self._stop.is_set() and process_one(
+                    session_factory=self.session_factory,
+                    executor=self.executor,
+                    worker_id=self.worker_id,
+                    lease_seconds=self.lease_seconds,
+                    heartbeat_seconds=self.heartbeat_seconds,
+                ) is not None:
+                    pass
+                timeout = self._next_wake()
+                failures = 0
+                self.needs_retry = False
             except Exception as exc:
-                failed = True
                 emit(
                     "job.queue_iteration_failed",
                     {"error.code": "database_error", "error.class": error_class(exc)},
                     level=logging.ERROR,
                 )
-            if not worked:
-                # Clear before waiting: a wake() that lands mid-iteration is kept for the next wait.
-                self._wake.wait(self._failed_retry_seconds() if failed else self.idle_poll_seconds)
-                self._wake.clear()
+                failures += 1
+                self.needs_retry = failures > 4
+                timeout = None
+                if not self.needs_retry:
+                    timeout = min(self.idle_poll_seconds, self._failed_retry_seconds() * 2 ** (failures - 1))
+            if not self._stop.is_set():
+                self._wake.wait(timeout)
 
     def _failed_retry_seconds(self) -> float:
         # A DB error is not an empty queue: retry soon so a queued run does not wait the idle interval.

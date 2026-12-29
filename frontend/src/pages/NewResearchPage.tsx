@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { createRun, getUsage } from "../api/client";
+import { ApiError, createRun, getUsage } from "../api/client";
 import { rememberRun, useToken } from "../auth/token";
 import { ErrorText, PageHeader } from "../components/ui";
 
@@ -27,8 +27,7 @@ export function NewResearchPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [topic, setTopic] = useState("");
-  const idempotencyKey = useRef<string | null>(null);
-  const startPending = useRef(false);
+  const lastStart = useRef<{ topic: string; key: string } | null>(null);
   const usage = useQuery({
     queryKey: ["usage"],
     enabled: Boolean(token),
@@ -36,23 +35,24 @@ export function NewResearchPage() {
   });
   const mutation = useMutation({
     mutationFn: (value: string) => {
-      const key = idempotencyKey.current ?? crypto.randomUUID();
-      idempotencyKey.current = key;
-      return createRun(token as string, value, key);
+      if (lastStart.current?.topic !== value) {
+        lastStart.current = { topic: value, key: crypto.randomUUID() };
+      }
+      return createRun(token as string, value, lastStart.current.key);
     },
-    onSuccess: async (run) => {
-      idempotencyKey.current = null;
+    onError: (error) => {
+      // The POST can commit even when its response is lost. Recover the saved run via usage.
+      if (!(error instanceof ApiError) || error.status === 0 || error.status === 409 || error.status >= 500) {
+        void queryClient.invalidateQueries({ queryKey: ["usage"] });
+      }
+    },
+    onSuccess: (run) => {
+      lastStart.current = null;
       rememberRun(run.run_id);
-      await queryClient.invalidateQueries({ queryKey: ["usage"] });
+      void queryClient.invalidateQueries({ queryKey: ["usage"] });
       navigate(`/runs/${run.run_id}`, { state: { reused: Boolean(run.reused) } });
     },
   });
-  startPending.current = mutation.isPending;
-
-  useEffect(() => {
-    if (startPending.current) return;
-    idempotencyKey.current = null;
-  }, [topic]);
 
   const data = usage.data;
   const blockedReason = blockReason(topic, data, usage.isPending, usage.isError);
@@ -68,7 +68,7 @@ export function NewResearchPage() {
       {data?.one_use_consumed ? (
         <div className="banner warning" role="status">
           <h2>Your demo run is used</h2>
-          <p>Open the saved run instead of starting another.</p>
+          <p>{runs.length ? "Open your saved run below." : "Your saved run is no longer available."}</p>
           <div className="button-row">
             {runs.map((runId) => (
               <Link key={runId} className="button" to={`/runs/${runId}`}>
@@ -93,7 +93,7 @@ export function NewResearchPage() {
         className="stack"
         onSubmit={(event) => {
           event.preventDefault();
-          if (blockedReason) return;
+          if (blockedReason || mutation.isPending) return;
           mutation.mutate(topic.trim());
         }}
       >
@@ -102,6 +102,7 @@ export function NewResearchPage() {
           <textarea
             name="topic"
             maxLength={500}
+            disabled={mutation.isPending}
             value={topic}
             onChange={(event) => setTopic(event.target.value)}
             placeholder="Type a research question…"
@@ -110,7 +111,7 @@ export function NewResearchPage() {
         <p className="meta">{topic.trim().length} / 500</p>
         <div className="chip-row">
           {EXAMPLES.map((example) => (
-            <button key={example} type="button" className="chip" onClick={() => setTopic(example)}>
+            <button key={example} type="button" disabled={mutation.isPending} className="chip" onClick={() => setTopic(example)}>
               {example}
             </button>
           ))}

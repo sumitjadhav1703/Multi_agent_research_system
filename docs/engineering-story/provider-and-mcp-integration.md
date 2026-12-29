@@ -88,7 +88,7 @@ Read tools are owner-scoped via the same guest bearer the console uses. Create i
 | Wrangler dry-run | Documented in status |
 | MCP Inspector end-to-end | **NOT RECORDED** as run |
 | Live workers.dev deploy | Documented in `deployment-report.md`; GitHub Action deploys on push to `main` under `mcp-server/**` |
-| Cron keep-warm | `*/10 * * * *` trigger pings the API `/api/v1/health/live` |
+| Scheduled wakeups | Disabled. The Worker has no cron trigger. |
 
 ---
 

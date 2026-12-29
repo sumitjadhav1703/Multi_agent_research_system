@@ -1,7 +1,10 @@
 """Liveness and readiness. Readiness pings the database when one is configured."""
 from __future__ import annotations
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, Request
+
+from backend.app.api.v1.deps import prepare_database, require_consumer
+from backend.app.jobs.errors import JobServiceError
 from fastapi.responses import JSONResponse
 
 from backend.app.core.config import get_settings
@@ -16,7 +19,7 @@ def live() -> dict[str, str]:
     return {"status": "ok"}
 
 
-@router.get("/health/ready")
+@router.get("/health/ready", dependencies=[Depends(prepare_database)])
 def ready(request: Request) -> JSONResponse:
     # Public endpoint: status only. Config (env, allowlist, roles) stays out.
     # use_mock_provider stays because the console Usage page shows it.
@@ -35,10 +38,17 @@ def ready(request: Request) -> JSONResponse:
         body["database"] = "starting"
         return JSONResponse(status_code=503, content=body)
     factory = getattr(request.app.state, "session_factory", None)
+    if factory is None and get_settings().app_env.lower() == "production":
+        body["status"] = "not_ready"
+        return JSONResponse(status_code=503, content=body)
     if factory is not None:
         try:
             ping(factory)
             body["database"] = "ok"
+            require_consumer(request)
+        except JobServiceError:
+            body["status"] = "not_ready"
+            return JSONResponse(status_code=503, content=body)
         except Exception:
             body["status"] = "not_ready"
             body["database"] = "unavailable"

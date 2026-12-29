@@ -95,7 +95,7 @@ Startup already fails closed when `ALLOW_PAID_MODELS` is true, a role model is o
 
 The entrypoint passes `--proxy-headers --forwarded-allow-ips='*'`. That trusts `X-Forwarded-*` from whatever connects to the container. It is there so Render's proxy can present HTTPS. It is not a pinned proxy allowlist.
 
-The queue consumer still starts from the FastAPI lifespan when a database is configured and `QUEUE_CONSUMER_ENABLED` is true. An external model call in flight during a restart can run again. This deploy does not make provider calls exactly once.
+With a database configured and `QUEUE_CONSUMER_ENABLED` true, the lifespan registers initialization for the first database-backed request. An external model call in flight during a restart can run again. This deploy does not make provider calls exactly once.
 
 ## Demo script (not run)
 
@@ -152,7 +152,7 @@ No new secret was written to git. `.env` was not read.
 ## Known limits
 
 - One Render instance and one Uvicorn worker. This is a single-process demo. Free web services sleep and the disk is ephemeral. Jobs belong in Neon, not in the container filesystem.
-- Keep-awake: a Cloudflare Worker cron (`*/10`, in `mcp-server`) pings `/api/v1/health/live`. `.github/workflows/keep-api-awake.yml` is manual only because GitHub throttled its schedule. Neon idle queue polling is `QUEUE_IDLE_POLL_SECONDS=300` so it can scale to zero. Not an SLA.
+- The repository configures no scheduled keep-awake requests. The consumer waits without polling when no work is pending. The first database-backed request, including a readiness check, can wake Neon. After a cold restart, recovery also waits for such a request.
 - Render Free was not upgraded. No memory or latency trigger was measured, so there is no basis to move to a paid plan.
 - HTML fetch uses in-process egress-style IP dial (`backend/app/security/egress_fetch.py`) via `scrape_url` in `backend/app/research/fetch.py` (overall read deadline; no longer root `tools.py`). **No separate egress proxy** — R04 remains partially mitigated, not closed.
 - Live Gemini on 2026-11-09 returned HTTP **503** (`ServiceUnavailableError`). Capability matrix is recorded as failed that day; re-run when the provider recovers. Do not treat a prior Flash-latest eval probe as a full role matrix pass.

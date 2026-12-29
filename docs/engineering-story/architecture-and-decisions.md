@@ -161,4 +161,4 @@ Cloudflare Worker + Streamable HTTP-style MCP surface: IMPLEMENTED Â· VERIFIED Â
 
 ## Trade-off summary
 
-ResearchMind 2.0 optimizes for **demo honesty under free tiers**: one process, durable Postgres, free-only models, SSE replay, and thin MCP. It deliberately under-optimizes for HA, exactly-once LLM billing, closed SSRF, and always-on compute. Those are documented risks, not silent omissions.
+ResearchMind 2.0 optimizes for **demo honesty under free tiers**: one process, durable Postgres, free role aliases with a gated paid Meta exception, SSE replay, and thin MCP. It deliberately under-optimizes for HA, exactly-once LLM billing, closed SSRF, and always-on compute. Those are documented risks, not silent omissions.

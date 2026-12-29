@@ -5,6 +5,7 @@ export interface RunEntry {
   events: RunEvent[];
   snapshot: ArtifactSnapshot | null;
   connection: ConnectionState;
+  closedStatus?: string;
 }
 
 type Listener = () => void;
@@ -46,10 +47,10 @@ class RunStore {
     this.emit();
   }
 
-  setConnection(runId: string, connection: ConnectionState) {
+  setConnection(runId: string, connection: ConnectionState, closedStatus?: string) {
     const current = this.entry(runId);
-    if (current.connection === connection) return;
-    this.entries.set(runId, { ...current, connection });
+    if (current.connection === connection && current.closedStatus === closedStatus) return;
+    this.entries.set(runId, { ...current, connection, closedStatus });
     this.emit();
   }
 

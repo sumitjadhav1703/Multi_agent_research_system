@@ -278,7 +278,7 @@ class TurnstileTests(unittest.TestCase):
         seen: list[str] = []
         self.assertTrue(self._verifier({"success": True, "hostname": "Console.example.com"}, seen, allowed).verify("t", None))
         self.assertFalse(self._verifier({"success": True, "hostname": "evil.test"}, seen, allowed).verify("t", None))
-        self.assertTrue(self._verifier({"success": True}, seen, allowed).verify("t", None))
+        self.assertFalse(self._verifier({"success": True}, seen, allowed).verify("t", None))
         self.assertTrue(self._verifier({"success": True, "hostname": "evil.test"}, seen, frozenset()).verify("t", None))
 
     def test_remoteip_is_not_sent_by_the_guest_route(self) -> None:
@@ -409,6 +409,7 @@ class CodexReviewTests(_Base):
                 heartbeat_seconds=0.05,
             )
         self.assertEqual(seen, [True])
+        self.assertEqual(self.get(job_id).status, "running")
 
     def test_failed_poll_retries_before_the_idle_interval(self) -> None:
         calls: list[float] = []

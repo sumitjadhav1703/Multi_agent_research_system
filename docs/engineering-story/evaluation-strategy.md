@@ -118,7 +118,9 @@ Until then, resume bullets must not claim “X% quality improvement.”
 
 ---
 
-## Fixture self-check evidence
+## Historical fixture self-check evidence
+
+The current default deterministic command adds 25 synthetic controls for the previously uncovered questions. Run with `--runs evals/fixtures/runs.json` to reproduce the original fixture set.
 
 ```text
 dataset=32 runs=20 fixture_mismatches=0 unlabeled_issues=0

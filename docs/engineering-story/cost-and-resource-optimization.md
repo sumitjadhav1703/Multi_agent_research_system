@@ -1,6 +1,6 @@
 # Cost and resource optimization
 
-**Primary constraint:** student / portfolio demo with **no automatic paid LLM fallback** and minimal infra spend.
+The demo uses free primary and fallback routes. The Render blueprint enables one separately gated paid Meta exception for production research.
 
 **Verification date for published free tiers:** 2026-11-08 (official docs; re-check before claiming “free”).
 
@@ -17,7 +17,7 @@
 | Models | Allowlisted free providers | Quotas/RPM change; not “unlimited” |
 | Queue | Postgres leases in API process | No paid Redis |
 
-**Actual billed cost:** not published here. Treat as **$0 intended** until a dashboard invoice says otherwise. Bandwidth overages on Render can suspend free services if no payment method.
+**Actual billed cost:** not published here. Check invoices for usage charges, including eligible Meta calls. Bandwidth overages on Render can suspend free services if no payment method.
 
 ---
 
@@ -41,7 +41,7 @@ ResearchMind stores `estimated_cost_usd` as null when unmeasured — never fake 
 | One free research run / guest identity | Postgres entitlement + Turnstile |
 | Global active runs | `GLOBAL_MAX_ACTIVE_RUNS` (SoT demo: 1) |
 | Global daily cap | `GLOBAL_DAILY_RUN_CAP` (SoT demo: 3) |
-| Per-run model calls | `MAX_MODEL_CALLS_PER_RUN` + graph `max_model_calls` |
+| Per-run model calls | Every primary, retry, fallback and last-resort attempt counts toward `MAX_MODEL_CALLS_PER_RUN` |
 | Wall clock | `MAX_RUN_WALL_CLOCK_SECONDS` (180 s on Render; zero budget honored — Codex P2; checked between graph steps, status `expired`) |
 | Worker concurrency | ≤2 |
 | Sources / searches / fetches | GraphLimits ceilings |
@@ -57,8 +57,8 @@ ResearchMind stores `estimated_cost_usd` as null when unmeasured — never fake 
 
 1. LiteLLM / provider returns rate-limit or auth errors.  
 2. `ModelClient` maps errors; may try **one** allowlisted fallback.  
-3. If all approved options fail → job fails safely; completed events/artifacts remain.  
-4. **No** paid model is selected. The only extra hop is the optional Meta Muse last resort, which runs only when `META_LAST_RESORT_ENABLED=true`, a Meta key is set, and the model is allowlisted (not enabled in `render.yaml`).  
+3. In production only, two transient free-route failures can trigger one paid Meta Muse attempt if the switch is enabled, the approved model is allowlisted and a key and budget remain.
+4. Stop when no eligible route remains.
 5. Guest may have already consumed the one-use entitlement if provider work started — refunds only before that commit (quota rules).
 
 ---
@@ -77,9 +77,9 @@ ResearchMind stores `estimated_cost_usd` as null when unmeasured — never fake 
 
 Jobs, events, evidence live in Neon (1 GB free cap/project). Render disk is ephemeral — never the source of truth.
 
-**IMPLEMENTED:** `DATA_RETENTION_DAYS` defaults to **2**. On API startup and about once per hour in the queue consumer, ResearchMind deletes:
+**IMPLEMENTED:** `DATA_RETENTION_DAYS` defaults to **2**. API reads hide expired runs immediately. Bounded deletion runs on database-backed requests at most once per configured interval (default one hour per process). With no traffic, expired rows can remain on disk. The cleanup removes
 
-- `research_jobs` with `created_at` older than the cutoff, plus child events/sources/passages/claims/reports/usage/idempotency rows  
+- Terminal jobs older than the cutoff by creation time, reviews idle beyond the cutoff by update time, and their associated data. Queued and running jobs are exempt.
 - Orphan `guest_identities` (and entitlements) with no remaining jobs **only after** `expires_at` (so a Turnstile guest can still start within `GUEST_TOKEN_TTL_HOURS`)  
 - Best-effort LangGraph checkpoint rows by `thread_id` on Postgres  
 

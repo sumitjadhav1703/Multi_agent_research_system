@@ -86,35 +86,14 @@ class MockRouter:
             _hidden_params={"model_id": model},
         )
 
-    def _fallback_for(self, model: str) -> str | None:
-        for mapping in self.fallbacks:
-            if model in mapping and mapping[model]:
-                return mapping[model][0]
-        return None
-
     def completion(self, model: str, messages: list[dict[str, Any]], **kwargs: Any) -> MockResponse:
         self.calls.append({"model": model, "messages": messages, "kwargs": kwargs})
-        try:
-            return self._behavior(model, messages, kwargs)
-        except MockRateLimitError:
-            fallback = self._fallback_for(model)
-            if fallback and kwargs.get("_fallback_depth", 0) < 1:
-                return self.completion(
-                    fallback, messages, **{**kwargs, "_fallback_depth": 1, "_from_fallback": True}
-                )
-            raise
-        except MockTimeoutError:
-            fallback = self._fallback_for(model)
-            if fallback and kwargs.get("_fallback_depth", 0) < 1:
-                return self.completion(
-                    fallback, messages, **{**kwargs, "_fallback_depth": 1, "_from_fallback": True}
-                )
-            raise
+        return self._behavior(model, messages, kwargs)
 
 
 def failing_then_fallback_success(fail_models: set[str]) -> Behavior:
     def _behavior(model: str, messages: list[dict[str, Any]], kwargs: dict[str, Any]) -> MockResponse:
-        if model in fail_models and not kwargs.get("_from_fallback"):
+        if model in fail_models:
             raise MockRateLimitError("primary 429")
         return MockResponse(
             choices=[MockChoice(message=MockMessage(content=f"ok:{model}"))],

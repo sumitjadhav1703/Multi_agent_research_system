@@ -174,14 +174,14 @@ class GraphWorkflowTests(unittest.TestCase):
 
     def test_contradiction_stays_visible(self) -> None:
         hits = [
-            SearchHit(title="Down", url="https://example.com/down", snippet="Widget latency fell in the lab report."),
+            SearchHit(title="Rise", url="https://example.com/lab", snippet="Widget latency rose in the lab report."),
             SearchHit(title="Up", url="https://example.org/up", snippet="Widget latency rose in the field report."),
         ]
         pages = {hit.url: hit.snippet for hit in hits}
         roles = {
             "planner": planner_payload(1),
             "researcher": researcher_from_prompt,
-            "verifier": verifier_status("contradictory"),
+            "verifier": verifier_status("contradictory", hits[0].snippet),
             "writer": writer_clean,
         }
         runner, _router = _runner(roles, FixtureRetrieval(hits, pages))
@@ -225,7 +225,7 @@ class GraphWorkflowTests(unittest.TestCase):
                     ]
                 }
             ),
-            "verifier": verifier_status("supported"),
+            "verifier": verifier_status("supported", hits[0].snippet),
             "writer": writer_injected,
         }
         retrieval = FixtureRetrieval(hits, {url: page})
@@ -328,7 +328,7 @@ class GraphWorkflowTests(unittest.TestCase):
 
             def __init__(self) -> None:
                 super().__init__(hits, pages)
-                self._batches = [hits[0:2], hits[2:4], hits[4:6], hits[0:2]]
+                self._batches = [hits[0:2], hits[2:4], hits[4:6], hits[5:]]
 
             def search(self, query: str, *, max_results: int) -> list[SearchHit]:
                 with self._lock:
@@ -377,9 +377,14 @@ class GraphWorkflowTests(unittest.TestCase):
         runner, _router = _runner(roles, _StagedFusionRetrieval(), limits)
         paused = runner.start(topic, run_id="fusion-empty-claims")
         self.assertTrue(paused.interrupted)
-        self.assertGreaterEqual(len(paused.state.get("sources") or []), 6)
+        self.assertEqual(paused.state["search_calls"], 4)
+        self.assertEqual(paused.state["evidence_retry_count"], 1)
+        self.assertEqual(len(paused.state["sources"]), 6)
+        self.assertTrue(any(p["subquestion_id"] == "sq_followup" for p in paused.state["passages"]))
         self.assertGreaterEqual(len(paused.state.get("passages") or []), 6)
-        self.assertTrue(paused.state.get("claims"), "extractor empty path must seed passage claims")
+        self.assertEqual(paused.state["claims"], [])
+        self.assertIn("extraction_empty", [e["payload"].get("code") for e in paused.events])
+        self.assertFalse(_role_calls(_router, "verifier"))
         report = paused.state["report_draft"]
         self.assertEqual(report["title"], topic)
         self.assertNotEqual(report["title"], "Verified Claim Ledger Report")

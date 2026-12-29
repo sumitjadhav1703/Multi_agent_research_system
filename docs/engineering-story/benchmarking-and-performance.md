@@ -104,7 +104,7 @@ Keep questions, source snapshots, and model configs constant across V1 vs V2 com
 | Frontend vitest | 47 tests + production build (CI `frontend` job) |
 | MCP vitest | 31 tests (CI `mcp` job) |
 | Eval unit tests | 15 tests (CI `evals` job) |
-| Eval fixtures | 32/20 deterministic self-check |
+| Eval fixtures | 45 deterministic fixtures covering 32 cases. Historic judge input remains 20 fixtures. |
 
 These prove **engineering test speed under mocks**, not research wall-clock on free LLMs.
 
@@ -112,9 +112,9 @@ These prove **engineering test speed under mocks**, not research wall-clock on f
 
 ## Suggested first measurement protocol (do not invent results)
 
-1. Warm the Render service with `/api/v1/health/live`.  
-2. Issue guest identity; start one short topic with mock or tiny live budget.  
+1. Separate process wake, database initialization and research time. Liveness alone leaves the database asleep.
+2. Use mocked providers locally. A live request requires prior approval and consumes quota.
 3. Record timestamps: 202 response, first SSE event, terminal event.  
-4. Repeat 5× cold and 5× warm; report median and p95 separately.  
+4. Separate cold and warm samples. Report sample counts and medians. Use larger samples for tail estimates.
 5. Export usage_ledger tokens if present; list-price cost when measurable, else leave cost null/unknown.  
 6. Write results into `docs/evals/` or append this file with commit SHA — never overwrite with guesses.

@@ -10,15 +10,11 @@ def parse_json_object(text: str) -> dict:
     fenced = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", raw, flags=re.DOTALL)
     if fenced:
         raw = fenced.group(1)
-    decoder = json.JSONDecoder()
-    start = raw.find("{")
-    while start >= 0:
-        try:
-            value, _end = decoder.raw_decode(raw, start)
-        except json.JSONDecodeError:
-            start = raw.find("{", start + 1)
-            continue
-        if isinstance(value, dict):
+    # Ignore prose like "{example}" but never rescue a nested object from
+    # a truncated outer response. Arrays are not valid role responses.
+    start = re.search(r'\{\s*["}]|\[\s*[\[{"\]]', raw)
+    if start:
+        value, end = json.JSONDecoder().raw_decode(raw, start.start())
+        if isinstance(value, dict) and not re.search(r'\{\s*["}]|^\s*[}\]]', raw[end:]):
             return value
-        start = raw.find("{", start + 1)
-    raise ValueError("Model output did not contain a JSON object.")
+    raise ValueError("Model output did not contain one complete JSON object.")

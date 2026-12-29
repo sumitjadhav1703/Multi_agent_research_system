@@ -1,7 +1,7 @@
 """Start and resume one in-process research graph.
 
-The checkpointer is in-memory. A new process cannot resume a paused review,
-and a provider call that dies before its node finishes can run again.
+Production uses the durable Postgres checkpointer. Local memory checkpoints
+only survive for the lifetime of the process.
 """
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 
 from backend.app.graph.builder import compile_research_graph
 from backend.app.graph.checkpointer import build_checkpointer
-from backend.app.graph.context import GraphContext
+from backend.app.graph.context import GraphContext, SharedFetches
 from backend.app.graph.events import number_events
 from backend.app.graph.limits import GraphLimits
 from backend.app.graph.nodes import utc_now
@@ -61,6 +61,7 @@ class ResearchGraphRunner:
         self._elapsed_ms: dict[str, int] = {}
         # time.monotonic() cutoff for one invocation; checked between graph steps.
         self.deadline: float | None = None
+        self.on_progress: Callable[[list[dict[str, Any]]], None] | None = None
         # Polled between graph steps; true means stop (e.g. the job lease was lost).
         self.should_stop: Callable[[], bool] | None = None
 
@@ -99,7 +100,12 @@ class ResearchGraphRunner:
         started = time.perf_counter()
         expired = False
         interrupt_raw: Any = None
-        for chunk in self.graph.stream(payload, config, context=self.context, stream_mode="updates"):
+        context = GraphContext(self.context.model_client, SharedFetches(self.context.retrieval), self.limits)
+        for mode, chunk in self.graph.stream(payload, config, context=context, stream_mode=["custom", "values"]):
+            if mode == "custom":
+                if self.on_progress and isinstance(chunk, dict) and "type" in chunk:
+                    self.on_progress([chunk])
+                continue
             if isinstance(chunk, dict) and "__interrupt__" in chunk:
                 interrupt_raw = chunk["__interrupt__"]
             if (self.deadline is not None and time.monotonic() > self.deadline) or (
@@ -109,6 +115,7 @@ class ResearchGraphRunner:
                 break
         snapshot = self.graph.get_state(config)
         interrupts = _interrupt_values(snapshot) or _coerce_interrupt(interrupt_raw)
+        expired = expired and not interrupts and bool(snapshot.next)
         state = dict(snapshot.values or {})
         usage = dict(state.get("usage") or empty_usage())
         # Prior time: earlier invocations on this runner, else whatever the state already carried.

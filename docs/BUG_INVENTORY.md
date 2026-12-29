@@ -1,6 +1,10 @@
 # ResearchMind 2.0 — Bug inventory
 
-**Updated:** 2026-11-10 (wipe-ready handoff)  
+The [latest local review](review-followup.md) covers event timing, linked citations, model failures and evidence checks.
+
+For current behavior, see [implementation status](IMPLEMENTATION_STATUS.md). The entries below record earlier reviews and their dates. The last section lists outstanding risks.
+
+**Original handoff:** 2026-11-10
 **Models this delta:** Parent Cursor Auto/Composer; explore agents for graph/frontend. Not Opus / Sonnet 5.
 
 ## Post-delta ships (2026-11-10, after inventory)
@@ -79,7 +83,7 @@ Prior matrix: V1 16; backend 154; evals 14; discovery promoted to hard gates. Se
 | BI-P2-15 | **fixed** | `untrusted_block` neutralizes inner delimiters. |
 | BI-P2-16 | **residual** | `--forwarded-allow-ips='*'` needs Render peer allowlist. |
 | BI-P2-17 | **fixed** | MCP `wrangler.jsonc` defaults to Singapore API. |
-| BI-P2-18 | **partial** | SSE poll fixed 2026-11-10 on fix/audit-hardening (off event loop, snapshot only on change, 15 min cap, closes on terminal). Ready ignoring a dead consumer is still open. |
+| BI-P2-18 | **updated** | SSE polling runs off the event loop. Readiness now verifies that an enabled consumer is alive when the database is configured. |
 | BI-P2-19 | **residual** | Free allowlist is name markers, not a price oracle. |
 
 ## 2026-11-11 live answers were snippets, not claims (fix/relevant-passages)
@@ -132,13 +136,13 @@ Also fixed: revise at the revision limit returns to review with a warning; token
 ## Known residuals (still open)
 
 - **R04** SSRF: in-process IP dial only; no egress proxy. Fetch now lives in `backend/app/research/fetch.py` with an overall read deadline; still not closed.
-- **R10** Render Free sleep / long SSE (Worker cron keep-alive reduces it; not an SLA).
+- **R10** Render Free sleep and long SSE connections. The Worker has no scheduled keep-awake ping.
 - **R12** Neon pooler vs LangGraph checkpointer unmeasured.
 - MCP OAuth deferred (ADR 0006).
 - `elapsed_ms` not persisted across a review resume.
 - OTel setup couples to a private field.
 - Lighter MCP report queries skipped.
-- Postgres-only lease SQL (`SKIP LOCKED`) untested in CI.
+- Validate lease and checkpoint recovery on the actual hosted database separately from local PostgreSQL checks.
 
 ## Graph
 

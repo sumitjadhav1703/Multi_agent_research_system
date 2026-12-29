@@ -28,7 +28,7 @@ This folder is the portfolio engineering narrative for ResearchMind. It explains
 
 ResearchMind turns a research question into an evidence-linked draft. The original product (V1) was a Streamlit workspace with a sequential Search → Reader → Writer → Critic pipeline on Groq + Tavily. ResearchMind 2.0 keeps that V1 tree (now under `v1/`, not deployed) as a frozen baseline (`v1-baseline`) and adds a deployable FastAPI + LangGraph + Neon + React + Cloudflare MCP stack beside it.
 
-**Engineering objective (not “connect agents”):** demonstrate measurable improvements in research quality, retrieval performance, reliability, execution time, resource use, and inference cost — under a student-demo budget with free-only model routing and no silent paid fallback.
+**Engineering objective (not “connect agents”):** demonstrate measurable improvements in research quality, retrieval performance, reliability, execution time, resource use, and inference cost — under a student-demo budget with free primary and fallback routes and one restricted paid exception.
 
 ### Live public URLs (Singapore)
 
@@ -113,7 +113,7 @@ flowchart LR
 | Component | Status |
 |---|---|
 | FastAPI + health/CORS | IMPLEMENTED · VERIFIED |
-| LiteLLM SDK Router free-only | IMPLEMENTED · VERIFIED (mock); live partial |
+| LiteLLM SDK Router, free routes first | IMPLEMENTED · VERIFIED (mock); live partial |
 | LangGraph evidence graph | IMPLEMENTED · VERIFIED |
 | Postgres jobs/quotas/events/checkpoints | IMPLEMENTED · VERIFIED (local Postgres; Neon live wired) |
 | SSE replay + React console | IMPLEMENTED · VERIFIED (unit) |
@@ -171,7 +171,7 @@ flowchart TB
 | Decision | Why | Doc |
 |---|---|---|
 | LiteLLM **SDK Router inside FastAPI**, not Proxy | Avoid second process/RAM on Render Free | [`architecture-and-decisions.md`](architecture-and-decisions.md), ADR 0002 |
-| Free-only allowlist; fail closed on paid | Student budget; no silent top-up | [`provider-routing-and-failover.md`](provider-routing-and-failover.md) |
+| Free role aliases with one gated Meta exception | Student budget; no silent top-up | [`provider-routing-and-failover.md`](provider-routing-and-failover.md) |
 | LangGraph `Send` ≤2 workers | Bounded parallelism without thrashing free quotas | [`research-pipeline-and-agent-architecture.md`](research-pipeline-and-agent-architecture.md) |
 | Neon + in-process queue consumer | Durable jobs without paid Redis/worker | [`deployment-and-infrastructure.md`](deployment-and-infrastructure.md), ADR 0004 |
 | SSE + REST, not WebSockets | Replayable progress; one-way updates enough | [`streaming-and-parallel-execution.md`](streaming-and-parallel-execution.md) |
@@ -184,7 +184,7 @@ flowchart TB
 ## 6. Optimization experiments and evaluation
 
 Experiment register: [`optimization-and-experiments.md`](optimization-and-experiments.md).  
-Most experiments remain **PLANNED** or **NOT MEASURED**. Deterministic eval fixtures pass (`dataset=32`, `runs=20`, `fixture_mismatches=0`). A 2026-11-09 offline judge run scored the 20 fixtures only (Meta Muse; faithfulness 0.925); V1 versus V2 scores are **NOT MEASURED** ([`../evals/RESULTS.md`](../evals/RESULTS.md)).
+Most experiments remain **PLANNED** or **NOT MEASURED**. The default deterministic check exercises 45 synthetic fixtures covering all 32 cases. The historical 20 fixtures span seven distinct cases. A 2026-11-09 offline judge run scored the 20 fixtures only (Meta Muse; faithfulness 0.925); V1 versus V2 scores are **NOT MEASURED** ([`../evals/RESULTS.md`](../evals/RESULTS.md)).
 
 ---
 
@@ -240,4 +240,4 @@ Related ADRs: [`../ADR/`](../ADR/). Risk register: [`../RISK_REGISTER.md`](../RI
 Anyone reviewing ResearchMind should leave knowing:
 
 - V1 was a working sequential Streamlit research demo with real SSRF-aware fetch and resume UX.
-- V2 was engineered for durable jobs, free-only multi-provider routing, evidence-linked reports, SSE visibility, guest abuse controls, and a public Singapore deploy — **without** claiming production SLA, closed SSRF, or unmeasured quality wins.
+- V2 was engineered for durable jobs, free-first multi-provider routing, evidence-linked reports, SSE visibility, guest abuse controls, and a public Singapore deploy — **without** claiming production SLA, closed SSRF, or unmeasured quality wins.

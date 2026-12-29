@@ -1,5 +1,5 @@
 # ResearchMind 2.0 student demo.
-# One Docker web service. The queue consumer starts in the FastAPI lifespan.
+# One Docker web service. The first database request starts the queue consumer.
 # Do not add a Render Postgres database. DATABASE_URL must be a Neon URL,
 # set in the dashboard (sync: false). Do not commit the value.
 # Apply this blueprint only after the secret names below are filled in the dashboard.

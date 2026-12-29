@@ -97,6 +97,7 @@ export interface StoredReport {
 }
 
 export interface ArtifactSnapshot {
+  warnings?: string[];
   run_id: string;
   wording: string;
   report: StoredReport | null;

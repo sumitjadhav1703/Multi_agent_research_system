@@ -187,6 +187,32 @@ describe("forwarder", () => {
     expect(failed).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ["TimeoutError", "upstream_timeout"],
+    ["AbortError", "upstream_timeout"],
+    ["TypeError", "upstream_unavailable"],
+  ])("maps %s while reading a create response without retrying", async (name, code) => {
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.error(new DOMException(TOKEN, name));
+      },
+    });
+    const fetchImpl = vi.fn(async () => new Response(body));
+    const result = await executeTool("create_research_run", { topic: "Transit", idempotency_key: "once" }, deps(fetchImpl));
+    expect(result.isError).toBe(true);
+    expect(JSON.parse(result.content[0].text).code).toBe(code);
+    expect(result.content[0].text).not.toContain(TOKEN);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(body.locked).toBe(false);
+  });
+
+  it.each([true, false])("enforces response size limits with declared size %s", async (declared) => {
+    const headers: Record<string, string> = declared ? { "content-length": "256001" } : {};
+    const fetchImpl = vi.fn(async () => new Response(new Uint8Array(256001), { headers }));
+    const result = await executeTool("get_research_run", { run_id: RUN_ID }, deps(fetchImpl));
+    expect(JSON.parse(result.content[0].text).code).toBe("response_too_large");
+  });
+
   it("rejects a cleartext API base before fetch", async () => {
     const fetchImpl = vi.fn();
     const badBase = await executeTool(

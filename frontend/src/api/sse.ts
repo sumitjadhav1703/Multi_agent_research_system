@@ -1,3 +1,4 @@
+import { TERMINAL_STATUSES } from "../domain/runView";
 import type { ArtifactSnapshot, RunEvent } from "./types";
 import { fetchEventSource } from "@microsoft/fetch-event-source";
 import { streamUrl } from "./client";
@@ -10,23 +11,26 @@ export interface StreamHandlers {
   onOpen: () => void;
   onEvent: (event: RunEvent) => void;
   onSnapshot: (snapshot: ArtifactSnapshot) => void;
-  onClosed: () => void;
+  onClosed: (status: string) => void;
   onUnauthorized: () => void;
   onDrop: () => void;
 }
 
-const TERMINAL_STREAM_STATUSES = new Set(["completed", "failed", "cancelled", "expired", "rejected"]);
-
 export async function consumeRunStream(options: StreamHandlers): Promise<void> {
   let cursor = options.after;
+  let failures = 0;
   while (!options.signal.aborted) {
     let finished = false;
     let stop = false;
-    let handoff = false;
+    // Each attempt owns its signal. The library retains its abort listener until aborted.
+    const attempt = new AbortController();
+    const abort = () => attempt.abort();
+    options.signal.addEventListener("abort", abort, { once: true });
     try {
       await fetchEventSource(streamUrl(options.runId), {
         method: "GET",
-        signal: options.signal,
+        signal: attempt.signal,
+        // useRunChannel owns visibility so retries and polling also pause together.
         openWhenHidden: true,
         headers: streamHeaders(options.token, cursor),
         async onopen(response) {
@@ -40,8 +44,6 @@ export async function consumeRunStream(options: StreamHandlers): Promise<void> {
             stop = true;
           } else if (response.status === 404) {
             stop = true;
-          } else {
-            handoff = true;
           }
           throw new Error(`stream ${response.status}`);
         },
@@ -59,34 +61,35 @@ export async function consumeRunStream(options: StreamHandlers): Promise<void> {
           }
           if (message.event === "stream.closed") {
             const status = streamCloseStatus(parsed);
-            if (TERMINAL_STREAM_STATUSES.has(status)) {
+            if (status === "review_required" || TERMINAL_STATUSES.has(status)) {
               finished = true;
-              options.onClosed();
+              options.onClosed(status);
               return;
             }
-            handoff = true;
             throw new Error("stream closed transient");
           }
           if (!parsed || typeof parsed !== "object") return;
           const event = parsed as RunEvent;
           if (typeof event.sequence_id !== "number" || typeof event.type !== "string") return;
+          if (event.sequence_id > cursor) failures = 0;
           cursor = Math.max(cursor, event.sequence_id);
           options.onEvent(event);
         },
         onerror(error) {
-          if (finished || stop || handoff || options.signal.aborted) {
-            throw error instanceof Error ? error : new Error("stream stopped");
-          }
-          options.onDrop();
-          return 1500;
+          // One retry loop owns both dropped connections and transient close frames.
+          throw error;
         },
       });
     } catch {
       if (options.signal.aborted || finished || stop) return;
+    } finally {
+      options.signal.removeEventListener("abort", abort);
+      abort();
     }
     if (finished || options.signal.aborted || stop) return;
     options.onDrop();
-    await wait(1500, options.signal);
+    const delay = Math.min(30000, 1500 * 2 ** Math.min(failures++, 5));
+    await wait(delay * (0.8 + Math.random() * 0.2), options.signal);
   }
 }
 
@@ -107,14 +110,12 @@ function streamHeaders(token: string, cursor: number): Record<string, string> {
 
 function wait(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
-    const timer = setTimeout(resolve, ms);
-    signal.addEventListener(
-      "abort",
-      () => {
-        clearTimeout(timer);
-        resolve();
-      },
-      { once: true },
-    );
+    function done() {
+      signal.removeEventListener("abort", done);
+      clearTimeout(timer);
+      resolve();
+    }
+    const timer = setTimeout(done, ms);
+    signal.addEventListener("abort", done, { once: true });
   });
 }

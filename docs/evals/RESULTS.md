@@ -55,11 +55,13 @@ Pass/fail codes on hand-built fixture artifacts (`system: fixture`), not quality
 
 On 2026-11-09 the fixture self-check reported `dataset=32 runs=20 fixture_mismatches=0 unlabeled_issues=0`. Raw: `evals/results/deterministic-2026-11-09.json`. Published with the judge summary above (`docs/evals/published-summary.json` is the single source the console, API, and MCP Worker read).
 
-## Commands
+The default deterministic suite has since added controls for the 25 previously unrepresented IDs. The measured judge summary and chart still describe the original 20 fixtures covering seven distinct IDs.
+
+## Historical input commands
 
 ```text
 PYTHONPATH=. python -m unittest discover -s evals/tests -v
-PYTHONPATH=. python -m evals.cli deterministic
+PYTHONPATH=. python -m evals.cli deterministic --runs evals/fixtures/runs.json
 RM_EVAL_JUDGE=1 PYTHONPATH=. python -m evals.cli judge --confirm-offline --output evals/results/meta-muse-full.json
 ```
 

@@ -4,7 +4,7 @@ Thin Cloudflare Worker. It speaks stateless Streamable HTTP MCP and forwards six
 
 Live at https://researchmind-mcp.jadhavsumit534.workers.dev (MCP endpoint `/mcp`). Config: `wrangler.jsonc`; deploys via GitHub Actions on push to `main` (see Auto-deploy below).
 
-A Cloudflare cron trigger (every 10 minutes) pings `$RESEARCHMIND_API_BASE/api/v1/health/live` to keep the API awake; deploying the Worker applies it.
+The API wakes on demand. The Worker has no scheduled handler or cron. If the API is starting, retry a timed-out create with the same key and topic.
 
 ## Tools
 

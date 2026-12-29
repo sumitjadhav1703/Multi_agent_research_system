@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 import uuid
 from collections.abc import Callable
 from typing import Any
 
 from sqlalchemy import delete, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.app.db.models import (
@@ -18,11 +20,53 @@ from backend.app.db.models import (
     ResearchSource,
     UsageLedger,
 )
+from backend.app.graph.control import RunStopped
 from backend.app.jobs.executor import ExecutionResult
+from backend.app.jobs.lease import settle_active_time
 from backend.app.jobs.quota import TERMINAL_STATUSES, refund_entitlement
 from backend.app.jobs.timeutil import utc_now
 from backend.app.observability import start_span
 from backend.app.cost_estimate import estimate_usage_cost_usd
+
+
+# Single-process hint only. Durable replay remains authoritative after restarts.
+last_change = 0
+
+
+def signal_change() -> None:
+    global last_change
+    last_change = time.monotonic_ns()
+
+
+class ProgressWriter:
+    """Append new graph events under the job lock, keeping terminal events atomic with artifacts."""
+
+    def __init__(self, factory: Callable[[], Session], job_id: str, worker_id: str | None):
+        self.factory = factory
+        self.job_id = job_id
+        self.worker_id = worker_id
+        self.cursor: tuple[int, str, set[tuple[int | str, str]]] | None = None
+
+    def __call__(self, events: list[dict]) -> None:
+        batch = [event for event in events if event.get("type") not in {"run.completed", "run.failed"}]
+        if not batch:
+            return
+        try:
+            self._write(batch)
+        except IntegrityError:
+            # A competing writer took the sequence. Re-read the lease and cursor once.
+            self.cursor = None
+            self._write(batch)
+        signal_change()
+
+    def _write(self, batch: list[dict]) -> None:
+        with self.factory() as session, session.begin():
+            job = _load_owned_job(session, self.job_id, worker_id=self.worker_id)
+            if job is None or job.status != "running":
+                raise RunStopped("lease_lost")
+            if job.cancel_requested:
+                raise RunStopped("cancelled")
+            self.cursor = _append_new_events(session, self.job_id, batch, utc_now(), self.cursor)
 
 
 def finalize_job(
@@ -46,8 +90,6 @@ def _finalize_owned(
 ) -> None:
     session = session_factory()
     try:
-        from backend.app.db.models import ResearchJob
-
         job = _load_owned_job(session, job_id, worker_id=worker_id)
         if job is None:
             # A missing lease means recovery already released the row. Writing
@@ -57,14 +99,24 @@ def _finalize_owned(
         now = utc_now()
         if result.provider_work_started:
             job.provider_work_started = 1
-        _replace_artifacts(session, job.id, job.owner_id, result, now)
-        _append_new_events(session, job.id, result.events, now)
+        settle_active_time(job, now)
         # Re-read cancel_requested so a /cancel that committed after the first
         # load is not overwritten by completed/review_required.
         _refresh_cancel_flag(session, job)
         status = result.status if result.status in _KNOWN else "failed"
-        if job.cancel_requested and status in {"completed", "review_required", "rejected"}:
+        if job.cancel_requested:
             status = "cancelled"
+        if status in {"completed", "review_required", "rejected"}:
+            _replace_artifacts(session, job.id, job.owner_id, result, now)
+        if result.usage:
+            result.usage["llm_calls"] = max(job.model_attempts, result.usage.get("llm_calls") or 0)
+            _replace_usage(session, job.id, job.owner_id, result.usage, now)
+        elif job.model_attempts:
+            ledger = session.scalar(select(UsageLedger).where(UsageLedger.job_id == job.id))
+            if ledger is None:
+                _replace_usage(session, job.id, job.owner_id, {"llm_calls": job.model_attempts}, now)
+            else:
+                ledger.llm_calls = max(ledger.llm_calls or 0, job.model_attempts)
         job.status = status
         job.approval_status = result.approval_status
         job.stop_reason = result.stop_reason
@@ -82,13 +134,16 @@ def _finalize_owned(
         _append_new_events(
             session,
             job.id,
-            [{"type": f"run.{job.status}", "payload": {"status": job.status}}],
+            [e for e in result.events if e.get("type") not in {"run.completed", "run.failed"}
+             or e["type"] == f"run.{status}"]
+            + [{"type": f"run.{job.status}", "payload": {"status": job.status}}],
             now,
         )
         job.lease_owner = None
         job.lease_expires_at = None
         job.updated_at = now
         session.commit()
+        signal_change()
         span.set(
             outcome="saved",
             status=job.status,
@@ -114,7 +169,7 @@ _KNOWN = {
 }
 
 
-def _load_owned_job(session: Session, job_id: str, *, worker_id: str):
+def _load_owned_job(session: Session, job_id: str, *, worker_id: str | None):
     from backend.app.db.models import ResearchJob
 
     query = select(ResearchJob).where(ResearchJob.id == job_id)
@@ -153,10 +208,6 @@ def _usage_has_values(usage: dict) -> bool:
 def _replace_artifacts(session: Session, job_id: str, owner_id: str, result: ExecutionResult, now: str) -> None:
     for model in (EvidencePassage, ResearchClaim, ResearchSource, ResearchReport):
         session.execute(delete(model).where(model.job_id == job_id))
-    usage = result.usage or {}
-    replace_usage = _usage_has_values(usage)
-    if replace_usage:
-        session.execute(delete(UsageLedger).where(UsageLedger.job_id == job_id))
     seen_urls: set[str] = set()
     seen_keys: set[str] = set()
     for source in result.sources:
@@ -207,7 +258,7 @@ def _replace_artifacts(session: Session, job_id: str, owner_id: str, result: Exe
                 claim_text=str(claim.get("text") or "")[:4000],
                 status=str(claim.get("status") or "insufficient")[:32],
                 verification_reason=(str(claim.get("verification_reason"))[:2000] if claim.get("verification_reason") else None),
-                evidence_ids_json=json.dumps(list(claim.get("evidence_ids") or []))[:4000],
+                evidence_ids_json=json.dumps([_bounded_key(key) for key in (claim.get("evidence_ids") or [])[:40]], ensure_ascii=False),
             )
         )
     if result.report_markdown:
@@ -221,7 +272,11 @@ def _replace_artifacts(session: Session, job_id: str, owner_id: str, result: Exe
                 created_at=now,
             )
         )
-    if replace_usage:
+
+
+def _replace_usage(session: Session, job_id: str, owner_id: str, usage: dict, now: str) -> None:
+    if _usage_has_values(usage):
+        session.execute(delete(UsageLedger).where(UsageLedger.job_id == job_id))
         raw_cost = usage.get("estimated_cost_usd")
         cost: str | None = None
         if isinstance(raw_cost, str) and raw_cost.strip():
@@ -252,11 +307,11 @@ def _replace_artifacts(session: Session, job_id: str, owner_id: str, result: Exe
         )
 
 
-def _append_new_events(session: Session, job_id: str, events: list[dict], now: str) -> None:
+def _event_cursor(session: Session, job_id: str) -> tuple[int, str, set[tuple[int | str, str]]]:
     existing = list(session.scalars(select(JobEvent).where(JobEvent.job_id == job_id)).all())
-    # Dedupe by (event_id, event_type). Same id with a different type must land
+    # Prefer the live key, falling back to legacy numbered events. Same id with a different type must land
     # (review.awaiting vs review.resumed after a renumber collision).
-    seen_pairs: set[tuple[int, str]] = set()
+    seen_pairs: set[tuple[int | str, str]] = set()
     current = 0
     last_type = ""
     for row in existing:
@@ -266,12 +321,23 @@ def _append_new_events(session: Session, job_id: str, events: list[dict], now: s
             payload = json.loads(row.payload)
         except json.JSONDecodeError:
             payload = {}
-        if isinstance(payload, dict) and isinstance(payload.get("event_id"), int):
-            seen_pairs.add((payload["event_id"], row.event_type))
+        if isinstance(payload, dict):
+            identity = payload.get("event_key") or payload.get("event_id")
+            if isinstance(identity, (str, int)):
+                seen_pairs.add((identity, row.event_type))
+    return current, last_type, seen_pairs
+
+
+def _append_new_events(
+    session: Session, job_id: str, events: list[dict], now: str,
+    cursor: tuple[int, str, set[tuple[int | str, str]]] | None = None,
+) -> tuple[int, str, set[tuple[int | str, str]]]:
+    current, last_type, seen_pairs = cursor or _event_cursor(session, job_id)
     for event in events:
         event_type = str(event.get("type") or "run.event")[:80]
         event_id = event.get("event_id")
-        if isinstance(event_id, int) and (event_id, event_type) in seen_pairs:
+        identity = event.get("event_key") or event_id
+        if (identity, event_type) in seen_pairs:
             continue
         # Finalize re-announces the graph's own run.* status; skip only a direct repeat,
         # so a second run.review_required after a revise still lands.
@@ -280,20 +346,32 @@ def _append_new_events(session: Session, job_id: str, events: list[dict], now: s
         current += 1
         last_type = event_type
         payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+        if isinstance(identity, str):
+            payload = {**payload, "event_key": identity}
         if isinstance(event_id, int):
             payload = {**payload, "event_id": event_id}
+        encoded = json.dumps(payload, sort_keys=True, default=str, ensure_ascii=False)
+        if len(encoded) > 8000:
+            compact = {"event_id": event_id, "truncated": True}
+            for key in ("revision_count", "revisions_remaining"):
+                if isinstance(payload.get(key), int):
+                    compact[key] = payload[key]
+            if isinstance(identity, str):
+                compact["event_key"] = identity
+            encoded = json.dumps(compact)
         session.add(
             JobEvent(
                 id=str(uuid.uuid4()),
                 job_id=job_id,
                 sequence_id=current,
                 event_type=event_type,
-                payload=json.dumps(payload, sort_keys=True, default=str)[:8000],
+                payload=encoded,
                 created_at=now,
             )
         )
-        if isinstance(event_id, int):
-            seen_pairs.add((event_id, event_type))
+        if isinstance(identity, (int, str)):
+            seen_pairs.add((identity, event_type))
+    return current, last_type, seen_pairs
 
 
 def _optional_int(value: object) -> int | None:

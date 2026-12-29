@@ -10,6 +10,7 @@ import { GUEST_TOKEN_KEY, TokenProvider } from "../auth/token";
 import { NewResearchPage } from "./NewResearchPage";
 
 vi.mock("../api/client", () => ({
+  ApiError: class ApiError extends Error {},
   createRun: vi.fn(),
   getUsage: vi.fn(),
 }));
@@ -67,7 +68,15 @@ describe("NewResearchPage idempotency", () => {
     vi.mocked(createRun).mockReset();
   });
 
-  it("keeps the idempotency key when the topic changes while start is pending", async () => {
+  it("keeps the quota consumed after the saved run expires", async () => {
+    vi.mocked(getUsage).mockResolvedValue({ ...usage, one_use_consumed: true });
+    renderPage();
+    expect(await screen.findByText("Your saved run is no longer available.")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Open run" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Start research" })).toBeDisabled();
+  });
+
+  it("locks input during submission and reuses the key on a retry of the same topic", async () => {
     const user = userEvent.setup();
     let rejectStart: (error: Error) => void = () => undefined;
     vi.mocked(createRun).mockImplementationOnce(
@@ -83,21 +92,35 @@ describe("NewResearchPage idempotency", () => {
     await user.click(screen.getByRole("button", { name: "Start research" }));
     expect(await screen.findByRole("button", { name: "Starting…" })).toBeDisabled();
 
-    await user.clear(topic);
-    await user.type(topic, "Edited while starting");
+    expect(topic).toBeDisabled();
+    expect(screen.getByRole("button", { name: /winter peak demand/ })).toBeDisabled();
     await act(async () => {
       rejectStart(new Error("still starting"));
     });
     expect(await screen.findByRole("alert")).toHaveTextContent("still starting");
 
-    vi.mocked(createRun).mockResolvedValueOnce(queued("Edited while starting"));
+    vi.mocked(createRun).mockResolvedValueOnce(queued("First question"));
     await user.click(screen.getByRole("button", { name: "Start research" }));
 
     const calls = vi.mocked(createRun).mock.calls;
     expect(calls).toHaveLength(2);
     expect(calls[0]?.[1]).toBe("First question");
-    expect(calls[1]?.[1]).toBe("Edited while starting");
+    expect(calls[1]?.[1]).toBe("First question");
     expect(calls[1]?.[2]).toBe(calls[0]?.[2]);
+  });
+
+  it("recovers a committed run after the create response is lost", async () => {
+    vi.mocked(getUsage).mockResolvedValueOnce(usage).mockResolvedValue({
+      ...usage, one_use_consumed: true, run_ids: ["saved-run"],
+    });
+    vi.mocked(createRun).mockRejectedValueOnce(new Error("Lost response"));
+    renderPage();
+    await screen.findByText("One run left");
+    await userEvent.type(screen.getByRole("textbox"), "Transit");
+    await userEvent.click(screen.getByRole("button", { name: "Start research" }));
+    expect(await screen.findByRole("link", { name: "Open run" })).toHaveAttribute("href", "/runs/saved-run");
+    expect(screen.getByRole("button", { name: "Start research" })).toBeDisabled();
+    expect(createRun).toHaveBeenCalledTimes(1);
   });
 
   it("rotates the idempotency key when the topic changes while idle", async () => {

@@ -127,7 +127,7 @@ Human review resume goes through job commands (`approve` / `revise` / `reject`) 
 
 ## Partial output preservation
 
-Job events and persisted sources/claims/report rows are written through the executor/persist path so SSE clients can show progress. Cancel after provider work starts consumes the one-use entitlement (no refund). Cancel/fail before `provider_work_started` can refund (quota rules).
+Job events and persisted sources/claims/report rows are written through the executor/persist path so SSE clients can show progress. Cancel after provider work starts consumes the one-use entitlement (no refund). Only failures before provider work qualify for a refund.
 
 ---
 
@@ -148,5 +148,5 @@ Job events and persisted sources/claims/report rows are written through the exec
 
 - Arbitrary tool-calling agents that choose tools from page text  
 - Unbounded research loops  
-- Paid model escalation  
+- Paid model escalation outside the approved Meta exception
 - Vector memory across runs (first release)

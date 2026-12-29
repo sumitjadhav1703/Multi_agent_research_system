@@ -7,11 +7,13 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections.abc import Callable
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
-from backend.app.graph.limits import GraphLimits
 from backend.app.observability import start_span
 from backend.app.research.retrieval import canonical_url, content_hash, domain_of, is_pdf_url
+from backend.app.security.egress_fetch import validate_public_url_syntax
 from backend.app.schemas.research import (
     EVIDENCE_WORDING,
     CitationIssue,
@@ -25,6 +27,9 @@ from backend.app.schemas.research import (
     SourceRecord,
     WorkerResult,
 )
+
+if TYPE_CHECKING:
+    from backend.app.graph.limits import GraphLimits
 
 STOPWORDS = {
     "about", "after", "also", "and", "because", "been", "before", "being", "between",
@@ -59,13 +64,23 @@ def select_passages(
     excerpt = excerpt.strip()
     if not excerpt:
         return []
-    sentences = [part.strip() for part in re.split(r"(?<=[.!?])\s+", excerpt) if part.strip()]
+    sentences = [part.strip() for part in re.split(r"(?<=[.!?])\s+|\n+", excerpt) if part.strip()]
     if not sentences:
         sentences = [excerpt]
     question_terms = significant_terms(subquestion)
     scored: list[tuple[int, int, str]] = []
     for index, sentence in enumerate(sentences):
+        if sentence.count("|") >= 3 or len(re.findall(
+            r"\b(?:home|contact us|sign in|log in|privacy policy|subscribe|skip to content)\b", sentence, re.I,
+        )) >= 3:
+            continue
         quote = sentence[: limits.max_passage_chars]
+        if scored and scored[-1][1] == index - 1 and re.match(r"^(it|they|this|these)\b", sentence, re.I):
+            # Keep the antecedent only if the combined quote occurs verbatim.
+            combined = f"{sentences[index - 1]} {sentence}"
+            if len(combined) <= limits.max_passage_chars and combined in excerpt:
+                scored.pop()
+                quote = combined
         overlap = len(question_terms & significant_terms(quote))
         scored.append((overlap, index, quote))
     scored.sort(key=lambda item: (-item[0], item[1]))
@@ -98,25 +113,41 @@ def materialize_hits(
     limits: GraphLimits,
     retrieved_at: str,
     skip_urls: frozenset[str] = frozenset(),
+    on_source: Callable[[SourceRecord], None] | None = None,
 ) -> tuple[list[SourceRecord], list[Passage], list[str]]:
     """Turn search hits into bounded sources. PDF URLs are not fetched or parsed.
 
     `skip_urls` holds canonical URLs already in the ledger; they are not fetched again.
     """
+    from backend.app.graph.control import remaining_timeout
+
     sources: list[SourceRecord] = []
     passages: list[Passage] = []
     warnings: list[str] = []
+    seen = set(skip_urls)
+    attempts = 0
     for index, hit in enumerate(hits, start=1):
         if len(sources) >= fetch_budget:
             break
         url = hit.url.strip()
-        if not url or canonical_url(url) in skip_urls:
+        try:
+            validate_public_url_syntax(url)
+            canonical = canonical_url(url)
+        except ValueError:
+            warnings.append("Skipped an invalid or blocked search URL.")
             continue
+        # The persisted source URL and canonical URL must be complete.
+        if max(len(url), len(canonical)) > 1000:
+            warnings.append("Skipped a search URL longer than the source record allows.")
+            continue
+        if canonical in seen:
+            continue
+        seen.add(canonical)
         source_id = f"src_{subquestion_id}_{index}"
         if is_pdf_url(url):
             with start_span("source.fetch", domain=domain_of(url)) as span:
                 span.set(extraction_method="unsupported_pdf", fetched=False)
-            excerpt = (hit.snippet or "")[: limits.max_excerpt_chars]
+            excerpt = hit.snippet.strip()[: limits.max_excerpt_chars]
             if not excerpt:
                 warnings.append(f"source:{url}:empty")
                 continue
@@ -132,6 +163,8 @@ def materialize_hits(
                 caveats=["PDF parsing is out of scope. Snippet only."],
             )
             sources.append(source)
+            if on_source:
+                on_source(source)
             passages.extend(
                 select_passages(
                     question,
@@ -144,21 +177,28 @@ def materialize_hits(
             )
             warnings.append(f"source:{source_id}:pdf_snippet_only")
             continue
+        if attempts >= fetch_budget:
+            continue
+        attempts += 1
         try:
             with start_span("source.fetch", domain=domain_of(url)) as span:
+                remaining_timeout(15.0)
                 fetched = fetch(url)
                 span.set(extraction_method=fetched.extraction_method, fetched=fetched.extraction_method == "html")
         except Exception:
             fetched = FetchResult(url=url, text="", extraction_method="failed", caveat="Fetch failed.")
         if fetched.extraction_method == "failed" or not fetched.text.strip():
-            excerpt = (hit.snippet or "")[: limits.max_excerpt_chars]
+            excerpt = hit.snippet.strip()[: limits.max_excerpt_chars]
             method = "snippet"
             fetched_flag = False
             caveat = fetched.caveat or "Fetch failed. Search snippet used and the limitation is disclosed."
         else:
-            # Page text starts with menus; lead with the search snippet (relevant text from this page)
-            # so the 2000-char excerpt, and the passages picked from it, hold real content.
-            excerpt = "\n".join(part for part in (hit.snippet, fetched.text) if part)[: limits.max_excerpt_chars]
+            # The snippet can locate a relevant passage after navigation text,
+            # but only fetched text can be attributed to the HTML page.
+            snippet = hit.snippet.strip()
+            offset = fetched.text.find(snippet) if snippet else 0
+            start = max(0, offset)
+            excerpt = fetched.text[start : start + limits.max_excerpt_chars].strip()
             method = fetched.extraction_method
             fetched_flag = method == "html"
             caveat = fetched.caveat
@@ -178,6 +218,8 @@ def materialize_hits(
             warnings.append(f"source:{url}:empty")
             continue
         sources.append(source)
+        if on_source:
+            on_source(source)
         passages.extend(
             select_passages(
                 question,
@@ -256,7 +298,10 @@ def run_worker_retrieval(
     limits: GraphLimits,
     retrieved_at: str,
     skip_urls: frozenset[str] = frozenset(),
+    on_source: Callable[[SourceRecord], None] | None = None,
 ) -> WorkerResult:
+    from backend.app.graph.control import remaining_timeout
+
     if fetch_budget <= 0:
         return WorkerResult(
             result_id=result_id,
@@ -268,6 +313,7 @@ def run_worker_retrieval(
         )
     try:
         with start_span("search.call", subquestion_id=subquestion_id) as span:
+            remaining_timeout(15.0)
             hits = retrieval.search(search_query, max_results=limits.max_search_results)
             span.set(hit_count=len(hits))
     except Exception:
@@ -289,6 +335,7 @@ def run_worker_retrieval(
         limits=limits,
         retrieved_at=retrieved_at,
         skip_urls=skip_urls,
+        on_source=on_source,
     )
     if not hits:
         warnings.append("search returned no sources")
@@ -312,6 +359,7 @@ def merge_worker_outputs(results: list[dict]) -> tuple[list[dict], list[dict], i
     warnings: list[str] = []
     seen_urls: dict[str, str] = {}
     seen_hashes: dict[str, str] = {}
+    domain_counts: dict[str, int] = {}
     owners: dict[str, SourceRecord] = {}
     seen_evidence: set[str] = set()
     search_per_question: dict[str, int] = {}
@@ -329,6 +377,11 @@ def merge_worker_outputs(results: list[dict]) -> tuple[list[dict], list[dict], i
             if source.content_hash and source.content_hash in seen_hashes and source.excerpt:
                 warnings.append(f"duplicate content dropped:{source.canonical_url}")
                 continue
+            domain = domain_of(source.canonical_url).lower().removeprefix("www.")
+            if domain_counts.get(domain, 0) >= 2:
+                warnings.append("Skipped a third source from the same host.")
+                continue
+            domain_counts[domain] = domain_counts.get(domain, 0) + 1
             seen_urls[source.canonical_url] = source.source_id
             if source.excerpt:
                 seen_hashes[source.content_hash] = source.source_id
@@ -338,7 +391,7 @@ def merge_worker_outputs(results: list[dict]) -> tuple[list[dict], list[dict], i
             owner = owners.get(canonical_url(passage.url))
             if owner is None or passage.evidence_id in seen_evidence:
                 continue
-            if passage.quote not in owner.excerpt and owner.excerpt not in passage.quote:
+            if not _contains_quote(owner, passage):
                 continue
             if passage.source_id != owner.source_id:
                 passage = passage.model_copy(update={"source_id": owner.source_id})
@@ -367,13 +420,86 @@ def _assessed(reason: str) -> str:
     return f"Evidence assessed. {text}"[:500]
 
 
+def _contains_quote(source: SourceRecord, passage: Passage) -> bool:
+    return bool(passage.quote.strip()) and passage.quote in source.excerpt
+
+
+def _quantities(text: str) -> set[str]:
+    """Keep short numbers, signs and percentages lost by significant_terms."""
+    normalized = re.sub(r"\s*(?:percent\b|%)", "%", text.casefold().replace("−", "-"))
+    quantities = re.findall(
+        r"(?<!\w)([+-]?\d+(?:[.,]\d+)*)(?:\s*(%|(?:ms|s|seconds?|milliseconds?|minutes?|hours?|kg|g|km|m|gb|mb|usd)\b))?",
+        normalized,
+    )
+    units = {"milliseconds": "ms", "millisecond": "ms", "seconds": "s", "second": "s"}
+    return {number + units.get(unit, unit) for number, unit in quantities}
+
+
+_EQUIVALENTS = {
+    "reduces": "lowers", "reduced": "lowered", "hallucinations": "hallucination",
+    "milliseconds": "ms", "millisecond": "ms", "seconds": "s", "second": "s",
+}
+_UP = {"rose", "increases", "increased", "increase", "rises", "higher", "grew"}
+_DOWN = {"fell", "decreases", "decreased", "decrease", "declined", "lowers", "lowered", "lower"}
+
+
+def _content_words(text: str) -> list[str]:
+    # Preserve short names and acronyms. Only equate a few unambiguous forms.
+    words = re.findall(r"[^\W\d_]+|\d+(?:[.,]\d+)*", text.casefold())
+    ignored = {"a", "an", "as", "at", "by", "for", "in", "is", "of", "the", "to", "was", "were", "percent"}
+    return [_EQUIVALENTS.get(w, w) for w in words if w not in ignored]
+
+
 def claim_grounded(claim_text: str, quote: str) -> bool:
-    terms = significant_terms(claim_text)
-    if not terms:
+    words, quoted = _content_words(claim_text), _content_words(quote)
+    terms, evidence = set(words), set(quoted)
+    # Require the same order to reject swapped subjects or reversed measurements.
+    remaining = iter(quoted)
+    return (
+        bool(terms - _NEGATION_TOKENS) and all(word in remaining for word in words)
+        and not (terms & _UP and evidence & _DOWN or terms & _DOWN and evidence & _UP)
+        and _quantities(claim_text) <= _quantities(quote)
+        and _negation_ok(_report_match_terms(claim_text), _report_match_terms(quote))
+    )
+
+
+def _opposes(text: str, quote: str) -> bool:
+    terms, evidence = set(_content_words(text)), set(_content_words(quote))
+    terms = {t for t in terms if not t[0].isdigit()}
+    evidence = {t for t in evidence if not t[0].isdigit()}
+    subject = terms - _UP - _DOWN - _NEGATION_TOKENS - {"do", "does", "did"}
+    if len(subject) < 2 or not subject <= evidence:
         return False
-    overlap = terms & significant_terms(quote)
-    needed = min(2, len(terms))
-    return len(overlap) >= needed
+    opposite = bool(terms & _UP and evidence & _DOWN or terms & _DOWN and evidence & _UP)
+    negated = not _negation_ok(_report_match_terms(text), _report_match_terms(quote))
+    quantities, other = _quantities(text), _quantities(quote)
+    if opposite:
+        return not negated
+    if not (terms - _NEGATION_TOKENS - {"do", "does", "did"}) <= evidence:
+        return False
+    if negated:
+        return quantities == other
+    if len(quantities) == len(other) == 1 and quantities != other:
+        return re.sub(r"^[+-]?[\d.,]+", "", next(iter(quantities))) == re.sub(
+            r"^[+-]?[\d.,]+", "", next(iter(other))
+        )
+    return False
+
+
+def matching_evidence(claim: Claim, status: str, quote: str, passages: dict[str, Passage]) -> list[str]:
+    """A decisive verdict must point to a contiguous quote in this claim's own evidence."""
+    quote = " ".join(quote.split())
+    if len(quote) < 20:
+        return []
+    matches = []
+    for eid in claim.evidence_ids:
+        passage = passages.get(eid)
+        if not passage or quote not in " ".join(passage.quote.split()):
+            continue
+        check = claim_grounded if status == "supported" else _opposes
+        if check(claim.text, quote) and check(claim.text, passage.quote):
+            matches.append(eid)
+    return matches
 
 
 def enforce_claim_assessments(claims: list[Claim], passages: list[Passage]) -> tuple[list[Claim], list[str]]:
@@ -467,7 +593,7 @@ def link_claims_to_sources(
             if canonical_url(passage.url) != source.canonical_url:
                 issues.append(CitationIssue(code="url_mismatch", detail=evidence_id))
                 continue
-            if passage.quote not in source.excerpt and source.excerpt not in passage.quote:
+            if not _contains_quote(source, passage):
                 issues.append(CitationIssue(code="quote_not_in_passage", detail=evidence_id))
                 continue
             if not source.fetched and source.extraction_method not in {"snippet", "unsupported_pdf"}:
@@ -551,22 +677,6 @@ def _terms_covered(body_terms: set[str], claim_terms: set[str], *, lenient: bool
         return False
     content_body = body_terms - _NEGATION_TOKENS
     return bool(content_body) and content_body <= claim_terms - _NEGATION_TOKENS
-
-
-def _body_matches_supported(body: str, supported_claims: list[Claim]) -> bool:
-    """True when the finding text does not add terms or flip negation vs supported claims."""
-    normalized = " ".join(body.split()).lower()
-    if not normalized:
-        return False
-    claim_text = " ".join(claim.text for claim in supported_claims if claim.text.strip())
-    claim_normalized = " ".join(claim_text.split()).lower()
-    if not claim_normalized:
-        return False
-    if normalized == claim_normalized:
-        return True
-    # Short negations must match exactly; otherwise "not available" ⊆ "available" fails
-    # one way and "available" ⊆ "not available" would incorrectly pass the other way.
-    return _terms_covered(_report_match_terms(body), _report_match_terms(claim_text))
 
 
 def _usable_provisional_body(body: str) -> str | None:
@@ -821,8 +931,7 @@ def assemble_report(
         if section.kind != "finding":
             continue
         invented = [evidence_id for evidence_id in section.evidence_ids if evidence_id not in known]
-        evidence_ids = [evidence_id for evidence_id in section.evidence_ids if evidence_id in known]
-        linked = [claim_id for claim_id in section.claim_ids if claim_id in supported]
+        linked = list(dict.fromkeys(claim_id for claim_id in section.claim_ids if claim_id in supported))
         if invented:
             repairs.append(f"Removed invented citation(s): {', '.join(invented)}")
         if not linked:
@@ -832,16 +941,22 @@ def assemble_report(
                 salvaged_bodies.append(salvaged)
             continue
         supported_claims = [supported[claim_id] for claim_id in linked]
+        # A real passage from another claim is still a wrong citation.
+        evidence_ids = list(dict.fromkeys(
+            eid for claim in supported_claims for eid in claim.evidence_ids if eid in known
+        ))
+        if evidence_ids != section.evidence_ids:
+            repairs.append(f"Rebuilt citations from supported claims: {section.section_id}")
         supported_text = " ".join(claim.text for claim in supported_claims).strip()
         body = section.body.strip()
         if any(marker in body.lower() for marker in _INSTRUCTION_MARKERS):
             repairs.append(f"Dropped untrusted instruction text from {section.section_id}")
             body = supported_text
         cited_unsupported = any(claim_id not in supported for claim_id in section.claim_ids)
-        if supported_text and (cited_unsupported or not _body_matches_supported(body, supported_claims)):
-            if body != supported_text:
-                repairs.append(f"Replaced finding body with supported claim text: {section.section_id}")
-                body = supported_text
+        if supported_text and (cited_unsupported or body != supported_text):
+            # Word overlap cannot catch swapped subjects, dates or amounts.
+            repairs.append(f"Replaced finding body with supported claim text: {section.section_id}")
+            body = supported_text
         if not evidence_ids or not body:
             repairs.append(f"Dropped finding without evidence: {section.section_id}")
             salvaged = _usable_provisional_body(body or section.body)
@@ -850,12 +965,12 @@ def assemble_report(
             continue
         kept.append(
             section.model_copy(
-                update={"body": body[:2000], "evidence_ids": evidence_ids, "claim_ids": linked, "kind": "finding"}
+                update={"heading": "Finding", "body": body, "evidence_ids": evidence_ids, "claim_ids": linked, "kind": "finding"}
             )
         )
-    cited = {evidence_id for section in kept for evidence_id in section.evidence_ids}
+    cited = {claim_id for section in kept for claim_id in section.claim_ids}
     for claim in claims:
-        if claim.status == "supported" and claim.evidence_ids and not any(eid in cited for eid in claim.evidence_ids):
+        if claim.status == "supported" and claim.evidence_ids and claim.claim_id not in cited:
             kept.append(
                 ReportSection(
                     section_id=f"sec_{claim.claim_id}",
@@ -986,7 +1101,7 @@ def validate_citations(
             if canonical_url(passage.url) != source.canonical_url:
                 issues.append(CitationIssue(code="url_mismatch", detail=evidence_id))
                 linked = False
-            if passage.quote not in source.excerpt and source.excerpt not in passage.quote:
+            if not _contains_quote(source, passage):
                 issues.append(CitationIssue(code="quote_not_in_passage", detail=evidence_id))
                 linked = False
             if linked:
@@ -994,8 +1109,17 @@ def validate_citations(
         if claim.status == "supported" and not valid_ids:
             issues.append(CitationIssue(code="supported_without_evidence", detail=claim.claim_id))
     for section in report.sections:
-        if section.kind == "finding" and not section.evidence_ids:
-            issues.append(CitationIssue(code="finding_without_evidence", detail=section.section_id))
+        if section.kind == "finding":
+            if not section.evidence_ids:
+                issues.append(CitationIssue(code="finding_without_evidence", detail=section.section_id))
+            linked = [claim_by_id.get(cid) for cid in section.claim_ids]
+            if not linked or any(not claim or claim.status != "supported" for claim in linked):
+                issues.append(CitationIssue(code="finding_without_supported_claim", detail=section.section_id))
+            allowed = {eid for claim in linked if claim for eid in claim.evidence_ids}
+            if not set(section.evidence_ids) <= allowed or any(
+                not set(section.evidence_ids).intersection(claim.evidence_ids) for claim in linked if claim
+            ):
+                issues.append(CitationIssue(code="finding_evidence_mismatch", detail=section.section_id))
         for evidence_id in section.evidence_ids:
             if evidence_id not in passage_by_id:
                 issues.append(CitationIssue(code="invented_citation", detail=evidence_id))

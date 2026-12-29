@@ -11,12 +11,15 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from sqlalchemy import text
+from sqlalchemy import inspect, text
+from sqlalchemy.engine import Engine
+from sqlalchemy.exc import SQLAlchemyError
 
 from backend.app.db.engine import make_engine, make_session_factory
-from backend.app.db.migrate import apply_migrations
+from backend.app.db.migrate import MIGRATIONS_DIR, apply_migrations
 from backend.app.db.models import GuestIdentity, ResearchJob
 from backend.app.graph.checkpointer import open_postgres_checkpointer, setup_postgres_checkpointer
 from backend.app.graph.runner import ResearchGraphRunner
@@ -36,8 +39,82 @@ from backend.tests.helpers import mock_settings
 _TOOLS = ("initdb", "pg_ctl", "createdb")
 
 
+_BUDGET_MIGRATION = "0003_execution_budget.sql"
+_OLD_INSERT = text("""
+    INSERT INTO research_jobs
+        (id, owner_id, topic, status, idempotency_key, thread_id, config_version,
+         budget_json, created_at, updated_at)
+    VALUES (:job, 'owner', 'topic', 'review_required', :job, :job, 'old',
+            '{}', :now, :now)
+""")
+
+
+def _exercise_upgrade(test: unittest.TestCase, engine: Engine) -> None:
+    """Upgrade a populated 0002 database and simulate a failed deploy and an app rollback."""
+    now = utc_now()
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        for name in ("0001_identity_jobs_quota.sql", "0002_index_cleanup.sql"):
+            shutil.copyfile(MIGRATIONS_DIR / name, root / name)
+        apply_migrations(engine, directory=root)
+        with engine.begin() as conn:
+            conn.execute(text("INSERT INTO guest_identities (id, created_at) VALUES ('owner', :now)"), {"now": now})
+            conn.execute(_OLD_INSERT, [{"job": job, "now": now} for job in ("existing", "empty")])
+            conn.execute(text("""
+                INSERT INTO usage_ledger (id, job_id, identity_id, llm_calls, created_at)
+                VALUES (:entry, 'existing', 'owner', :calls, :now)
+            """), [{"entry": str(i), "calls": calls, "now": now} for i, calls in enumerate([2, 3, None, -7])])
+
+        script = (MIGRATIONS_DIR / _BUDGET_MIGRATION).read_text(encoding="utf-8")
+        migration = root / _BUDGET_MIGRATION
+        migration.write_text(script + "\nSELECT * FROM deliberately_missing_table;\n", encoding="utf-8")
+        with test.assertRaises(SQLAlchemyError):
+            apply_migrations(engine, directory=root)
+        names = {column["name"] for column in inspect(engine).get_columns("research_jobs")}
+        test.assertTrue(names.isdisjoint({"model_attempts", "elapsed_ms", "active_since"}))
+        with engine.connect() as conn:
+            test.assertEqual(conn.scalar(text("SELECT count(*) FROM schema_migrations")), 2)
+
+        migration.write_text(script, encoding="utf-8")
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda _: apply_migrations(engine, directory=root), range(2)))
+        test.assertEqual(sorted(results), [[], [_BUDGET_MIGRATION]])
+
+        with engine.begin() as conn:
+            # The old application uses a named column list and may still insert jobs.
+            conn.execute(_OLD_INSERT, {"job": "legacy", "now": now})
+            jobs = conn.execute(text("""
+                SELECT id, model_attempts, elapsed_ms, active_since FROM research_jobs ORDER BY id
+            """)).all()
+            test.assertEqual(jobs, [("empty", 0, 0, None), ("existing", 5, 0, None), ("legacy", 0, 0, None)])
+            test.assertEqual(conn.scalar(text("SELECT count(*) FROM usage_ledger")), 4)
+            conn.execute(text("""
+                UPDATE research_jobs SET model_attempts = 6, elapsed_ms = 500, active_since = :now
+                WHERE id = 'existing'
+            """), {"now": now})
+        test.assertEqual(apply_migrations(engine, directory=root), [])
+        with engine.connect() as conn:
+            row = conn.execute(text("""
+                SELECT model_attempts, elapsed_ms, active_since FROM research_jobs WHERE id = 'existing'
+            """)).one()
+            test.assertEqual(row, (6, 500, now))
+
+
+class SQLiteMigrationTests(unittest.TestCase):
+    def test_execution_budget_upgrade(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            engine = make_engine(f"sqlite:///{tmp}/upgrade.db")
+            try:
+                _exercise_upgrade(self, engine)
+            finally:
+                engine.dispose()
+
+
 def _postgres_available() -> bool:
-    return all(shutil.which(tool) for tool in _TOOLS)
+    available = all(shutil.which(tool) for tool in _TOOLS)
+    if not available and os.getenv("REQUIRE_POSTGRES_TESTS") == "1":
+        raise RuntimeError("PostgreSQL server tools required")
+    return available
 
 
 @unittest.skipUnless(_postgres_available(), "initdb/pg_ctl/createdb are not installed")
@@ -76,6 +153,8 @@ class PostgresDurabilityTests(unittest.TestCase):
             )
         except Exception as exc:
             cls._stop()
+            if os.getenv("REQUIRE_POSTGRES_TESTS") == "1":
+                raise
             raise unittest.SkipTest(f"throwaway postgres did not start ({type(exc).__name__})") from None
 
     @classmethod
@@ -90,6 +169,15 @@ class PostgresDurabilityTests(unittest.TestCase):
         root = getattr(cls, "_root", None)
         if root and root.exists():
             shutil.rmtree(root, ignore_errors=True)
+
+    def test_execution_budget_upgrade(self) -> None:
+        initial = make_engine(self.url)
+        self.addCleanup(initial.dispose)
+        with initial.begin() as conn:
+            conn.execute(text("CREATE SCHEMA upgrade_test"))
+        engine = make_engine(self.url + "?options=-csearch_path%3Dupgrade_test")
+        self.addCleanup(engine.dispose)
+        _exercise_upgrade(self, engine)
 
     def test_skip_locked_leases_two_jobs(self) -> None:
         engine = make_engine(self.url)
