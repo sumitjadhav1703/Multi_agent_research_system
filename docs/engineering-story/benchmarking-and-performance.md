@@ -95,26 +95,28 @@ Keep questions, source snapshots, and model configs constant across V1 vs V2 com
 
 ---
 
-## Offline performance signals (not latency benchmarks)
+## Offline checks at `d68c4f3`
 
 | Signal | Evidence |
 |---|---|
 | V1 unittest | 16 tests (CI `v1` job) |
-| V2 backend unittest | 224 tests, mock provider (CI `backend` job) |
-| Frontend vitest | 47 tests + production build (CI `frontend` job) |
-| MCP vitest | 31 tests (CI `mcp` job) |
-| Eval unit tests | 15 tests (CI `evals` job) |
-| Eval fixtures | 32/20 deterministic self-check |
+| V2 backend unittest | 257 tests including disposable PostgreSQL, mock provider (CI `backend` job) |
+| Frontend vitest | 59 tests + production build (CI `frontend` job) |
+| MCP vitest | 36 tests (CI `mcp` job) |
+| Eval unit tests | 25 passed, optional DeepEval constructor skipped in the backend environment |
+| Eval fixtures | 45 deterministic fixtures covering 32 cases. Historic judge input remains 20 fixtures. |
 
-These prove **engineering test speed under mocks**, not research wall-clock on free LLMs.
+The [first comparison](../reliability-review.md) recorded 26 → 0 SQLite statements over one settled idle second with a 50 ms test interval. Two workers fetching identical pages made 4 → 2 fetches. An authenticated source read used 7 → 3 SQL statements. The accelerated interval cannot predict Neon savings.
+
+The [follow-up](../review-followup.md) ran 15 scripted topics three times after warm-up for each revision. Median graph time rose from 44.75 to 51.40 ms. Simulated searches fell from 23 to 20 and model attempts from 76 to 67 per set. This isolates validation overhead and excludes storage, streaming and network latency. Hosted speed and cost remain unknown.
 
 ---
 
 ## Suggested first measurement protocol (do not invent results)
 
-1. Warm the Render service with `/api/v1/health/live`.  
-2. Issue guest identity; start one short topic with mock or tiny live budget.  
+1. Separate process wake, database initialization and research time. Liveness alone leaves the database asleep.
+2. Use mocked providers locally. A live request requires prior approval and consumes quota.
 3. Record timestamps: 202 response, first SSE event, terminal event.  
-4. Repeat 5× cold and 5× warm; report median and p95 separately.  
+4. Separate cold and warm samples. Report sample counts and medians. Use larger samples for tail estimates.
 5. Export usage_ledger tokens if present; list-price cost when measurable, else leave cost null/unknown.  
 6. Write results into `docs/evals/` or append this file with commit SHA — never overwrite with guesses.

@@ -36,14 +36,15 @@ export function EvidencePage() {
   const urlKey = `${requestedPassage ?? ""}|${requestedClaim ?? ""}|${requestedSource ?? ""}`;
   // Local picks apply only to the URL they were made on, so back/forward re-syncs from the query.
   const picked = pick?.key === urlKey ? pick : null;
-  const selectedId = picked?.sourceId ?? null;
-  const claimId = picked?.claimId ?? null;
-  const activeSourceId = selectedId ?? passageSource ?? sourceFromUrl ?? filtered[0]?.source_id ?? null;
-  const active = sources.find((source) => source.source_id === activeSourceId) ?? null;
-  const activeClaim = claims.find((claim) => claim.claim_id === (claimId ?? requestedClaim)) ?? null;
+  const claimId = picked ? picked.claimId : requestedClaim;
+  const activeClaim = claims.find((claim) => claim.claim_id === claimId);
+  const claimPassage = passages.find((passage) => activeClaim?.evidence_ids.includes(passage.evidence_id));
+  const preferredSource = picked?.sourceId ?? passageSource ?? sourceFromUrl ?? claimPassage?.source_id;
+  const active = filtered.find((source) => source.source_id === preferredSource) ?? filtered[0];
+  const activeSourceId = active?.source_id ?? null;
   const firstOfSource = passages.find((passage) => passage.source_id === sourceFromUrl)?.evidence_id;
   const highlighted = new Set(
-    activeClaim?.evidence_ids ?? (requestedPassage ? [requestedPassage] : firstOfSource && !selectedId ? [firstOfSource] : []),
+    activeClaim?.evidence_ids ?? (requestedPassage ? [requestedPassage] : firstOfSource ? [firstOfSource] : []),
   );
   const visiblePassages = passages.filter((passage) => passage.source_id === activeSourceId);
   const linkedClaims = claims.filter((claim) =>
@@ -133,7 +134,7 @@ export function EvidencePage() {
                   type="button"
                   className="source-pill"
                   aria-pressed={source.source_id === activeSourceId}
-                  onClick={() => setPick({ key: urlKey, sourceId: source.source_id, claimId })}
+                  onClick={() => setPick({ key: urlKey, sourceId: source.source_id, claimId: null })}
                 >
                   <span className="source-pill-title">
                     {source.title || source.domain || "Untitled source"}
@@ -187,10 +188,10 @@ export function EvidencePage() {
                     key={claim.claim_id}
                     type="button"
                     className={`claim-pill status-${claim.status}`}
-                    aria-pressed={claim.claim_id === (claimId ?? requestedClaim)}
+                    aria-pressed={claim.claim_id === claimId}
                     onClick={() => {
-                      const passage = passages.find((item) => claim.evidence_ids.includes(item.evidence_id));
-                      setPick({ key: urlKey, sourceId: passage?.source_id ?? selectedId, claimId: claim.claim_id });
+                      const passage = visiblePassages.find((item) => claim.evidence_ids.includes(item.evidence_id));
+                      setPick({ key: urlKey, sourceId: passage?.source_id ?? activeSourceId, claimId: claim.claim_id });
                     }}
                   >
                     <span className="claim-pill-text">{claim.text}</span>
@@ -203,7 +204,7 @@ export function EvidencePage() {
                 ))}
               </div>
             )}
-            {activeClaim ? (
+            {activeClaim && visiblePassages.some((passage) => highlighted.has(passage.evidence_id)) ? (
               <p className="claim-note">{activeClaim.verification_reason ?? "No verification note stored."}</p>
             ) : null}
           </section>

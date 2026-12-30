@@ -7,6 +7,7 @@ os.environ["DATABASE_URL"] = ""
 os.environ["QUEUE_CONSUMER_ENABLED"] = "false"
 os.environ["TURNSTILE_SECRET_KEY"] = ""
 
+import json
 import tempfile
 import threading
 import unittest
@@ -25,6 +26,7 @@ from backend.app.db.models import (
     JobEvent,
     QuotaGuard,
     ResearchJob,
+    ResearchReport,
     ResearchSource,
     UsageLedger,
 )
@@ -85,7 +87,7 @@ class QuotaJobTests(unittest.TestCase):
         apply_migrations(self.engine)
         with self.factory() as session:
             versions = [row[0] for row in session.execute(text("SELECT version FROM schema_migrations"))]
-        self.assertEqual(versions, ["0001_identity_jobs_quota.sql", "0002_index_cleanup.sql"])
+        self.assertEqual(versions, ["0001_identity_jobs_quota.sql", "0002_index_cleanup.sql", "0003_execution_budget.sql"])
 
     def test_guest_token_is_hashed_and_turnstile_is_required(self) -> None:
         with self.assertRaises(JobServiceError) as caught:
@@ -587,6 +589,142 @@ class QuotaJobTests(unittest.TestCase):
             self.assertEqual(stored.status, "completed")
             self.assertEqual(stored.approval_status, "approved")
 
+    def test_progress_recovery_and_warning_snapshot(self) -> None:
+        from backend.app.api.v1.snapshot import build_snapshot
+        from backend.app.jobs.lease import lease_next
+        from backend.app.jobs.persist import ProgressWriter
+
+        job, _ = self._start(self._issue("ok"), "Widget latency", "progress")
+        with self.factory() as db, db.begin():
+            lease_next(db, worker_id="w", now=utc_now(), lease_seconds=60)
+        event = {"type": "warning", "event_key": "stable", "payload": {"code": "extraction_failed"}}
+        first = ProgressWriter(self.factory, job.id, "w")
+        first([event])
+        recovered = ProgressWriter(self.factory, job.id, "w")
+        recovered([dict(event, event_id=21), dict(event, event_key="unsafe", payload={"code": "raw page"})])
+        # The older cursor must reload after a competing insert.
+        first([dict(event, event_key="other", payload={"code": "rate_limit"})])
+        with self.factory() as db:
+            self.assertEqual(build_snapshot(db, job.id)["warnings"], ["extraction_failed", "rate_limit"])
+            self.assertEqual(db.scalar(select(func.count()).select_from(JobEvent).where(
+                JobEvent.event_type == "warning"
+            )), 3)
+
+    def test_provider_sees_committed_progress_and_cancel_prevents_more_calls(self) -> None:
+        token = self._issue("ok")
+        job, _ = self._start(token, "Widget latency", "interrupt")
+        observed = []
+        answer = scripted_behavior(success_roles(2))
+
+        def cancel_during_call(model, messages, kwargs):
+            with self.factory() as session:
+                stored = session.get(ResearchJob, job.id)
+                events = session.scalars(select(JobEvent.event_type).where(JobEvent.job_id == job.id)).all()
+                observed.append((stored.model_attempts, stored.provider_work_started, "run.accepted" in events))
+                cancel_run(session, job.id, stored.owner_id)
+            return answer(model, messages, kwargs)
+
+        client, router = client_for(cancel_during_call)
+        retrieval = FixtureRetrieval(LAB_HITS, LAB_PAGES)
+        executor = GraphJobExecutor(mock_settings(), model_client=client, retrieval=retrieval)
+        process_one(session_factory=self.factory, executor=executor, worker_id="w", lease_seconds=60, heartbeat_seconds=20)
+        self.assertEqual(observed, [(1, 1, True)])
+        self.assertEqual(len(router.calls), 1)
+        self.assertFalse(retrieval.searches)
+        with self.factory() as session:
+            stored = session.get(ResearchJob, job.id)
+            self.assertEqual(stored.status, "cancelled")
+            self.assertIsNone(stored.active_since)
+            self.assertEqual(session.scalar(select(UsageLedger.llm_calls)), 1)
+
+    def test_failed_resume_preserves_draft_and_hides_expired_usage(self) -> None:
+        from backend.app.jobs.quota import get_owned_job, usage_snapshot
+        from backend.app.jobs.lease import lease_next
+
+        job, _ = self._start(self._issue("ok"), "Widget latency", "draft")
+        client, router = client_for(scripted_behavior(success_roles(1)))
+        executor = GraphJobExecutor(mock_settings(), model_client=client, retrieval=FixtureRetrieval(LAB_HITS, LAB_PAGES))
+        process_one(session_factory=self.factory, executor=executor, worker_id="w", lease_seconds=60, heartbeat_seconds=20)
+        with self.factory() as session:
+            stored = session.get(ResearchJob, job.id)
+            self.assertEqual(stored.model_attempts, len(router.calls))
+            draft = session.scalar(select(ResearchReport.markdown))
+            self.assertIn("Evidence: ev_", draft)
+            self.assertIn("Claims: cl", draft)
+            request_review(session, job.id, job.owner_id, "revise", "Clarify.")
+            self.assertEqual(lease_next(session, worker_id="w", now=utc_now(), lease_seconds=60), job.id)
+            session.commit()
+        finalize_job(self.factory, job.id, ExecutionResult(status="failed", provider_work_started=True), worker_id="w")
+        with self.factory() as session:
+            self.assertEqual(session.scalar(select(ResearchReport.markdown)), draft)
+            session.info["retention_cutoff"] = add_seconds(utc_now(), 1)
+            with self.assertRaises(JobServiceError):
+                get_owned_job(session, job.id, job.owner_id)
+            summary = usage_snapshot(session, job.owner_id, max_active=1, daily_cap=3, budgets=BUDGETS)
+            self.assertEqual(summary["run_ids"], [])
+            self.assertIsNone(summary["llm_calls"])
+
+    def test_crash_does_not_reset_the_attempt_or_active_time_budget(self) -> None:
+        job, _ = self._start(self._issue("ok"), "Widget latency", "crash")
+        with self.factory() as session:
+            stored = session.get(ResearchJob, job.id)
+            stored.status = "running"
+            stored.active_since = add_seconds(utc_now(), -65)
+            stored.lease_expires_at = add_seconds(stored.active_since, 60)
+            stored.lease_owner = "dead"
+            stored.attempts = 1
+            stored.model_attempts = 2
+            stored.provider_work_started = 1
+            stored.budget_json = json.dumps({"max_model_calls": 2})
+            session.commit()
+            self.assertEqual(recover_expired_leases(session), [job.id])
+            session.commit()
+            self.assertEqual(stored.elapsed_ms, 60000)
+        client, router = client_for(scripted_behavior(success_roles(1)))
+        executor = GraphJobExecutor(mock_settings(), model_client=client, retrieval=FixtureRetrieval(LAB_HITS, LAB_PAGES))
+        process_one(session_factory=self.factory, executor=executor, worker_id="w", lease_seconds=60, heartbeat_seconds=20)
+        self.assertEqual(router.calls, [])
+        with self.factory() as session:
+            self.assertEqual(session.get(ResearchJob, job.id).status, "failed")
+            self.assertEqual(session.scalar(select(UsageLedger.llm_calls)), 2)
+
+    def test_oversized_review_event_preserves_valid_json_and_revision_limit(self) -> None:
+        from backend.app.jobs.persist import _append_new_events
+
+        job, _ = self._start(self._issue("ok"), "Widget latency", "large")
+        with self.factory() as session:
+            event = {"type": "review.awaiting", "event_id": 1,
+                     "payload": {"report": "文" * 9000, "revisions_remaining": 0}}
+            _append_new_events(session, job.id, [event], utc_now())
+            row = session.scalar(select(JobEvent).where(JobEvent.event_type == "review.awaiting"))
+            self.assertEqual(json.loads(row.payload), {"truncated": True, "event_id": 1, "revisions_remaining": 0})
+
+    def test_empty_consumer_waits_without_idle_sql(self) -> None:
+        from unittest.mock import Mock
+
+        ready = threading.Event()
+        factory = Mock(wraps=self.factory)
+
+        class ObservedConsumer(QueueConsumer):
+            def _next_wake(self):
+                timeout = super()._next_wake()
+                ready.set()
+                return timeout
+
+        consumer = ObservedConsumer(session_factory=factory, executor=Mock(), worker_id="idle",
+                                    poll_seconds=0.01, idle_poll_seconds=0.02, retention_enabled=False)
+        consumer.start()
+        try:
+            self.assertTrue(ready.wait(5))
+            before = factory.call_count
+            ready.clear()
+            self.assertFalse(ready.wait(0.15))
+            self.assertEqual(factory.call_count, before)
+            consumer.wake()
+            self.assertTrue(ready.wait(5))
+        finally:
+            consumer.stop()
+
     def test_explicit_zero_model_budget_is_preserved(self) -> None:
         budget = _budget('{"max_model_calls":0}')
         self.assertEqual(budget["max_model_calls"], 0)
@@ -998,6 +1136,12 @@ class RunsApiTests(unittest.TestCase):
         self.engine.dispose()
         self._tmp.cleanup()
         clear_settings_cache()
+
+    def test_invalid_challenge_is_not_echoed(self) -> None:
+        challenge = "test-challenge" * 200
+        response = self.client.post("/api/v1/guest-identities", json={"turnstile_token": challenge})
+        self.assertEqual(response.status_code, 422)
+        self.assertNotIn("test-challenge", response.text)
 
     def test_create_get_events_usage_cancel_and_ownership(self) -> None:
         guest = self.client.post("/api/v1/guest-identities", json={"turnstile_token": "ok"})

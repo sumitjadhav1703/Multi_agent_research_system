@@ -22,7 +22,7 @@ def main() -> int:
         create_router,
     )
 
-    settings = Settings()
+    settings = Settings(META_LAST_RESORT_ENABLED=False)
     print(f"use_mock_provider_flag {str(settings.use_mock_provider).lower()}")
     print(f"key_present groq {str(bool(settings.groq_api_key)).lower()}")
     print(f"key_present nvidia_nim {str(bool(settings.nvidia_nim_api_key)).lower()}")
@@ -51,6 +51,7 @@ def main() -> int:
                 ],
                 max_tokens=128,
                 temperature=0,
+                primary_only=True,
             )
             status = "pass" if response.content else "fail"
             if status != "pass":
@@ -67,7 +68,7 @@ def main() -> int:
                 f"status=fail error_class={error_class}"
             )
     print(f"failures {failures}")
-    return 0
+    return 0 if failures == 0 else 1
 
 
 if __name__ == "__main__":

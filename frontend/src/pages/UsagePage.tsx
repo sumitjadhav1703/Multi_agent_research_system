@@ -66,7 +66,7 @@ export function UsagePage() {
     enabled: Boolean(token),
     queryFn: () => getUsage(token as string),
   });
-  const health = useQuery({ queryKey: ["health", "ready"], queryFn: getReady });
+  const health = useQuery({ queryKey: ["health", "ready"], queryFn: getReady, enabled: false });
   const data = usage.data;
   const figures = data ? usageFiguresFromSnapshot(data) : EMPTY_USAGE;
   const capped = Boolean(
@@ -160,7 +160,7 @@ export function UsagePage() {
               </div>
               <div>
                 <dt>Router mode</dt>
-                <dd>{health.data?.use_mock_provider ? "mock" : "live allowlist"}</dd>
+                <dd>{health.data?.use_mock_provider == null ? "unknown" : health.data.use_mock_provider ? "mock" : "live allowlist"}</dd>
               </div>
             </dl>
             <p className="meta">
@@ -222,7 +222,7 @@ function RunRow({ runId }: { runId: string }) {
       ? sourcesSeenCount(eventList, entry?.snapshot?.sources.length)
       : null;
   // Ledger usage from the run row covers review_required runs, which have no usage.updated event yet.
-  const rowUsage = entry?.snapshot?.usage ?? item?.usage ?? usageFromEvents(eventList);
+  const rowUsage = item?.usage ?? entry?.snapshot?.usage ?? usageFromEvents(eventList);
 
   return (
     <tr>

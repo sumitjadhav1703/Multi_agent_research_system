@@ -1,5 +1,11 @@
 # Research pipeline and agent architecture
 
+## Before editing a graph edge
+
+Trace the branch in [builder.py](../../backend/app/graph/builder.py) and its state updates in [nodes.py](../../backend/app/graph/nodes.py). Keep search and fetch bounded. A failed extraction leaves claims empty. Preserve the warning code and evidence so the console can explain the gap. Check the one follow-up limit, the review interrupt and the revision limit.
+
+Run the [graph controls](../review-followup.md) plus `test_graph_workflow` and `test_incremental_review`. Verify that a resumed job retains active time and model reservations even when its lease attempt count resets.
+
 **Status of graph code:** IMPLEMENTED · VERIFIED (`backend/tests/test_graph_workflow.py`)  
 **ADR:** [`../ADR/0003-langgraph-evidence-graph.md`](../ADR/0003-langgraph-evidence-graph.md)  
 **Limits:** `backend/app/graph/limits.py` `GraphLimits`
@@ -127,7 +133,7 @@ Human review resume goes through job commands (`approve` / `revise` / `reject`) 
 
 ## Partial output preservation
 
-Job events and persisted sources/claims/report rows are written through the executor/persist path so SSE clients can show progress. Cancel after provider work starts consumes the one-use entitlement (no refund). Cancel/fail before `provider_work_started` can refund (quota rules).
+Job events and persisted sources/claims/report rows are written through the executor/persist path so SSE clients can show progress. Cancel after provider work starts consumes the one-use entitlement (no refund). Only failures before provider work qualify for a refund.
 
 ---
 
@@ -148,5 +154,5 @@ Job events and persisted sources/claims/report rows are written through the exec
 
 - Arbitrary tool-calling agents that choose tools from page text  
 - Unbounded research loops  
-- Paid model escalation  
+- Paid model escalation outside the approved Meta exception
 - Vector memory across runs (first release)

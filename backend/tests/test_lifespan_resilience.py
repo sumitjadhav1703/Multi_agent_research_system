@@ -192,7 +192,7 @@ class LifespanResilienceTests(unittest.TestCase):
                     self.assertTrue(blocker._thread.is_alive())
             self.assertEqual(live.status_code, 200)
             self.assertEqual(live.json()["status"], "ok")
-            self.assertEqual(ready.status_code, 200)
+            self.assertEqual(ready.status_code, 503)
             self.assertEqual(ready.json()["database"], "ok")
             self._assert_class_only(captured.records, "queue.consumer_start_failed", "RuntimeError")
             rendered = " ".join(JsonFormatter().format(record) for record in captured.records)

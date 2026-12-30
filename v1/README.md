@@ -1,5 +1,7 @@
 # ResearchMind V1 (frozen Streamlit baseline)
 
+Keep V1 dependencies separate from the API. From the repository root, follow the [test setup](../README.md#testing-and-ci), then use `(cd v1 && .venv/bin/python -m unittest discover -s tests -q)`. The [assets guide](assets/README.md) covers screenshots. Make ongoing application changes in [V2](../docs/MAINTENANCE.md).
+
 The original Streamlit app: a sequential `search → reader → writer → critic` pipeline on Groq + Tavily.
 It is kept for reference and regression visibility only (git tag `v1-baseline`). It is not deployed.
 The live product is V2: `backend/` (FastAPI API), `frontend/` (console), `mcp-server/` (MCP Worker).

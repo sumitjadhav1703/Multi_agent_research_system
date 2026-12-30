@@ -1,6 +1,6 @@
 # Cost and resource optimization
 
-**Primary constraint:** student / portfolio demo with **no automatic paid LLM fallback** and minimal infra spend.
+The demo uses free primary and fallback routes. The Render blueprint enables one separately gated paid Meta exception for production research.
 
 **Verification date for published free tiers:** 2026-11-08 (official docs; re-check before claiming “free”).
 
@@ -17,7 +17,7 @@
 | Models | Allowlisted free providers | Quotas/RPM change; not “unlimited” |
 | Queue | Postgres leases in API process | No paid Redis |
 
-**Actual billed cost:** not published here. Treat as **$0 intended** until a dashboard invoice says otherwise. Bandwidth overages on Render can suspend free services if no payment method.
+**Actual billed cost:** not published here. Check invoices for usage charges, including eligible Meta calls. Bandwidth overages on Render can suspend free services if no payment method.
 
 ---
 
@@ -41,13 +41,13 @@ ResearchMind stores `estimated_cost_usd` as null when unmeasured — never fake 
 | One free research run / guest identity | Postgres entitlement + Turnstile |
 | Global active runs | `GLOBAL_MAX_ACTIVE_RUNS` (SoT demo: 1) |
 | Global daily cap | `GLOBAL_DAILY_RUN_CAP` (SoT demo: 3) |
-| Per-run model calls | `MAX_MODEL_CALLS_PER_RUN` + graph `max_model_calls` |
-| Wall clock | `MAX_RUN_WALL_CLOCK_SECONDS` (180 s on Render; zero budget honored — Codex P2; checked between graph steps, status `expired`) |
+| Per-run model calls | Every primary, retry, fallback and last-resort attempt counts toward `MAX_MODEL_CALLS_PER_RUN` |
+| Active time | `MAX_RUN_WALL_CLOCK_SECONDS` (180 s on Render). Review waits are excluded. Cooperative checks can overshoot during a blocking call |
 | Worker concurrency | ≤2 |
 | Sources / searches / fetches | GraphLimits ceilings |
 | Passage size | ≤500 chars, ≤2 / source |
 | Dedup | URL + content hash |
-| Router retries | 0 by default; ≤1 allowlisted fallback |
+| Router retries | Disabled. `ModelClient` handles any configured retry and eligible fallback |
 | Eval | Offline only |
 | Logs | Redaction; no secret echo |
 
@@ -55,11 +55,13 @@ ResearchMind stores `estimated_cost_usd` as null when unmeasured — never fake 
 
 ## When a free provider quota is exhausted
 
-1. LiteLLM / provider returns rate-limit or auth errors.  
-2. `ModelClient` maps errors; may try **one** allowlisted fallback.  
-3. If all approved options fail → job fails safely; completed events/artifacts remain.  
-4. **No** paid model is selected. The only extra hop is the optional Meta Muse last resort, which runs only when `META_LAST_RESORT_ENABLED=true`, a Meta key is set, and the model is allowlisted (not enabled in `render.yaml`).  
-5. Guest may have already consumed the one-use entitlement if provider work started — refunds only before that commit (quota rules).
+1. A rate limit can qualify for failover. Authentication errors and invalid requests never authorize paid escalation.
+2. `ModelClient` can try one allowlisted free alternative. An empty reply can trigger free fallback but cannot unlock the paid route.
+3. In production only, two transient free-route failures can trigger one paid Meta Muse attempt if the switch is enabled, the approved model is allowlisted and a key and budget remain.
+4. Stop when no eligible route remains.
+5. Only a failure before the provider-work marker is committed qualifies for a guest refund. Cancelling does not restore the allowance.
+
+[Migration 0003](../migration-0003.md) preserves attempt counts and active time through resume. A crash between reservation and dispatch may count an unsent call. A crash after dispatch may repeat provider work. Compare attempts with provider usage before attributing any charge.
 
 ---
 
@@ -68,7 +70,7 @@ ResearchMind stores `estimated_cost_usd` as null when unmeasured — never fake 
 | Idea | Status |
 |---|---|
 | Cross-run semantic cache | DEFERRED (complexity + stale web) |
-| HTTP fetch cache | NOT IMPLEMENTED as durable cache |
+| HTTP fetch cache | Concurrent workers share canonical URL fetches within one graph invocation |
 | Dedup within run | IMPLEMENTED |
 
 ---
@@ -77,9 +79,9 @@ ResearchMind stores `estimated_cost_usd` as null when unmeasured — never fake 
 
 Jobs, events, evidence live in Neon (1 GB free cap/project). Render disk is ephemeral — never the source of truth.
 
-**IMPLEMENTED:** `DATA_RETENTION_DAYS` defaults to **2**. On API startup and about once per hour in the queue consumer, ResearchMind deletes:
+**IMPLEMENTED:** `DATA_RETENTION_DAYS` defaults to **2**. API reads hide expired runs immediately. Bounded deletion runs on database-backed requests when due. The default interval is one hour per process, shortened for the next expiry or a backlog. No timer wakes the database. With no traffic, expired rows can remain on disk. The cleanup removes
 
-- `research_jobs` with `created_at` older than the cutoff, plus child events/sources/passages/claims/reports/usage/idempotency rows  
+- Terminal jobs older than the cutoff by creation time, reviews idle beyond the cutoff by update time, and their associated data. Queued and running jobs are exempt.
 - Orphan `guest_identities` (and entitlements) with no remaining jobs **only after** `expires_at` (so a Turnstile guest can still start within `GUEST_TOKEN_TTL_HOURS`)  
 - Best-effort LangGraph checkpoint rows by `thread_id` on Postgres  
 

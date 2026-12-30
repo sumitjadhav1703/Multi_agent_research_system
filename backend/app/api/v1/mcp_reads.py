@@ -8,6 +8,7 @@ manually published harness note. It is not a quality score.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Annotated
 
@@ -76,10 +77,10 @@ def _load_published_evaluation_summary() -> dict[str, object]:
     return dict(_FALLBACK_EVALUATION_SUMMARY)
 
 
-def _owned_snapshot(session: Session, run_id: str, token: str) -> dict[str, object]:
+def _owned_snapshot(session: Session, run_id: str, token: str, include: set[str]) -> dict[str, object]:
     identity = identity_from_token(session, token)
     get_owned_job(session, run_id, identity.id)
-    return build_snapshot(session, run_id)
+    return build_snapshot(session, run_id, include=include)
 
 
 @router.get("/research-runs/{run_id}/report")
@@ -88,12 +89,20 @@ def get_report(
     session: Annotated[Session, Depends(get_session)],
     token: Annotated[str, Depends(bearer_token)],
 ) -> dict[str, object]:
-    snapshot = call_db(lambda: _owned_snapshot(session, run_id, token))
+    snapshot = call_db(lambda: _owned_snapshot(session, run_id, token, {"report", "sources", "passages"}))
     sources = snapshot["sources"]
+    report = snapshot["report"]
+    markdown = report.get("markdown", "") if isinstance(report, dict) else ""
+    cited = set(re.findall(r"\bev_[a-zA-Z0-9_]+\b", markdown))
+    passages = snapshot["passages"]
+    linked = {
+        row["source_id"] for row in passages
+        if isinstance(row, dict) and row.get("evidence_id") in cited
+    } if isinstance(passages, list) else set()
     citations: list[dict[str, object]] = []
     if isinstance(sources, list):
         for source in sources[:_MAX_CITATIONS]:
-            if not isinstance(source, dict):
+            if not isinstance(source, dict) or source.get("source_id") not in linked:
                 continue
             citations.append(
                 {
@@ -117,7 +126,7 @@ def list_sources(
     session: Annotated[Session, Depends(get_session)],
     token: Annotated[str, Depends(bearer_token)],
 ) -> dict[str, object]:
-    snapshot = call_db(lambda: _owned_snapshot(session, run_id, token))
+    snapshot = call_db(lambda: _owned_snapshot(session, run_id, token, {"sources"}))
     sources = snapshot["sources"] if isinstance(snapshot["sources"], list) else []
     return {"run_id": run_id, "sources": sources[:_MAX_CITATIONS]}
 
@@ -129,7 +138,7 @@ def get_claim_evidence(
     session: Annotated[Session, Depends(get_session)],
     token: Annotated[str, Depends(bearer_token)],
 ) -> dict[str, object]:
-    snapshot = call_db(lambda: _owned_snapshot(session, run_id, token))
+    snapshot = call_db(lambda: _owned_snapshot(session, run_id, token, {"claims", "passages"}))
     claims = snapshot["claims"] if isinstance(snapshot["claims"], list) else []
     claim = next((item for item in claims if isinstance(item, dict) and item.get("claim_id") == claim_id), None)
     if claim is None:

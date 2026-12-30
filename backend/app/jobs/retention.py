@@ -1,7 +1,6 @@
 """Delete demo research data older than the configured retention window.
 
-Runs inside the API process (startup + periodic queue-consumer tick). This is
-not a separate paid worker and not FastAPI BackgroundTasks as the sole owner.
+The API triggers cleanup on demand after database access. No scheduled wakeup is needed.
 
 Deletes jobs older than the cutoff and their child rows, then orphan guest
 identities that have no remaining jobs and whose token has already expired
@@ -13,8 +12,9 @@ thread_id on Postgres.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 
-from sqlalchemy import and_, delete, or_, select, text
+from sqlalchemy import and_, case, delete, func, or_, select, text
 from sqlalchemy.orm import Session
 
 from backend.app.db.models import (
@@ -126,6 +126,22 @@ def run_retention_pass(
     return stats
 
 
+def next_cleanup_delay(session: Session, retention_days: int, interval_seconds: int) -> float:
+    """Recheck on the first visit after the next known expiry. Never schedule a timer."""
+    from backend.app.jobs.quota import TERMINAL_STATUSES
+
+    oldest = session.scalar(
+        select(func.min(case(
+            (ResearchJob.status == "review_required", ResearchJob.updated_at),
+            else_=ResearchJob.created_at,
+        ))).where(ResearchJob.status.in_((*TERMINAL_STATUSES, "review_required")))
+    )
+    if oldest is None:
+        return interval_seconds
+    expires = datetime.fromisoformat(add_days(oldest, retention_days))
+    return min(interval_seconds, max(0.0, (expires - datetime.fromisoformat(utc_now())).total_seconds()))
+
+
 def _select_old_jobs(
     session: Session, *, cutoff: str, batch_size: int
 ) -> tuple[list[str], list[str]]:
@@ -141,6 +157,7 @@ def _select_old_jobs(
                 and_(ResearchJob.status == "review_required", ResearchJob.updated_at < cutoff),
             )
         )
+        .with_for_update(skip_locked=True)
         .order_by(ResearchJob.created_at.asc())
         .limit(batch_size)
     ).all()

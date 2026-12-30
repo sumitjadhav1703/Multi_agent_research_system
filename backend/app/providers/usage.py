@@ -38,11 +38,12 @@ def extract_usage(response: Any) -> TokenUsage:
             value = usage.get(name)
         else:
             value = getattr(usage, name, None)
-        if value is None:
+        if value is None or isinstance(value, bool):
             return None
         try:
-            return int(value)
-        except (TypeError, ValueError):
+            count = int(value)
+            return count if count >= 0 else None
+        except (TypeError, ValueError, OverflowError):
             return None
 
     return TokenUsage(

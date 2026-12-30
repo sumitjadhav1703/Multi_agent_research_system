@@ -1,7 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, NavLink, Outlet, useParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { getReady, getUsage } from "../api/client";
+import { ApiError, getReady, getUsage } from "../api/client";
 import { rememberedRun, useToken } from "../auth/token";
 import { IdentityGate } from "./IdentityGate";
 
@@ -14,15 +14,23 @@ export function Shell() {
   const health = useQuery({
     queryKey: ["health", "ready"],
     queryFn: getReady,
-    refetchInterval: (query) => (query.state.data?.status === "ready" ? 30000 : 5000),
+    // One bounded cold-start check on console entry. Idle tabs must not keep the API awake.
+    staleTime: Infinity,
+    retry: 4,
+    retryDelay: (attempt) => Math.min(5000 * 2 ** attempt, 20000),
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
   });
   const usage = useQuery({
     queryKey: ["usage"],
     enabled: Boolean(token),
     queryFn: () => getUsage(token as string),
   });
+  useEffect(() => {
+    if (usage.error instanceof ApiError && usage.error.status === 401) clearToken();
+  }, [usage.error, clearToken]);
   const current = params.runId ?? usage.data?.run_ids.at(-1) ?? rememberedRun();
-  const ready = health.data?.status === "ready";
+  const ready = health.data?.status === "ready" || usage.isSuccess;
   const close = () => setMenuOpen(false);
 
   return (
@@ -32,7 +40,7 @@ export function Shell() {
       </a>
 
       <header className="chrome no-print">
-        <Link className="brand" to="/" onClick={close}>
+        <Link className="brand" aria-label="ResearchMind home" to="/" onClick={close}>
           <span className="brand-logo" aria-hidden="true">
             <img src={logoSrc} alt="" width="52" height="52" />
           </span>
@@ -124,9 +132,11 @@ export function Shell() {
       ) : null}
 
       <main id="main" className="stage">
-        {!health.isPending && !ready ? (
+        {!ready && (health.failureCount > 0 || health.isError) ? (
           <p className="wake-note" role="status">
-            Service is waking up. This can take about a minute on the free host.
+            {health.isError
+              ? "Service unavailable. Try again or reload the console."
+              : "Service is waking up. This can take about a minute on the free host."}
           </p>
         ) : null}
         {token ? <Outlet /> : <IdentityGate />}

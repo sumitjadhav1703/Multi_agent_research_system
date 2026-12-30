@@ -5,7 +5,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
 from backend.app.api.v1.deps import call_db, current_settings, current_turnstile, get_session
@@ -17,7 +17,7 @@ router = APIRouter(tags=["identity"])
 class GuestIdentityRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
-    turnstile_token: str
+    turnstile_token: str = Field(max_length=2048)
 
 
 @router.post("/guest-identities", status_code=201)
@@ -28,6 +28,7 @@ def create_guest_identity(
 ) -> JSONResponse:
     settings = current_settings(request)
     verifier = current_turnstile(request)
+
     def _issue() -> str:
         return issue_guest_identity(
             session,

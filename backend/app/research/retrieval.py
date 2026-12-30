@@ -77,9 +77,12 @@ def search_public_web(query: str, *, max_results: int, client: object | None = N
 
 
 def _search_public_web(query: str, *, max_results: int, client: object | None = None) -> list[SearchHit]:
+    from backend.app.graph.control import remaining_timeout
+
     search_client = client or _tavily_client()
     bounded = max(1, min(max_results, 5))
-    kwargs = {} if client is not None else {"timeout": _SEARCH_TIMEOUT_SECONDS}
+    timeout = remaining_timeout(_SEARCH_TIMEOUT_SECONDS)
+    kwargs = {} if client is not None else {"timeout": timeout}
     raw = search_client.search(query=query, max_results=bounded, **kwargs)  # type: ignore[attr-defined]
     rows = raw.get("results") if isinstance(raw, dict) else getattr(raw, "results", None)
     hits: list[SearchHit] = []
@@ -130,7 +133,9 @@ def classify_scrape(url: str, raw: str) -> FetchResult:
         return FetchResult(url=url, text="", extraction_method="failed", caveat=text[:300])
     if text.startswith("Source:"):
         _, _, remainder = text.partition("\n")
-        text = remainder.strip() or text
+        text = remainder.strip()
+    if not text:
+        return FetchResult(url=url, extraction_method="failed", caveat="No readable page text.")
     return FetchResult(url=url, text=text[:6000], extraction_method="html")
 
 

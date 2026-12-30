@@ -6,10 +6,10 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
-from backend.app.api.v1.deps import bearer_token, call_db, current_settings, get_session, wake_consumer
+from backend.app.api.v1.deps import bearer_token, call_db, current_settings, get_session, require_consumer, wake_consumer
 from backend.app.api.v1.snapshot import run_usage
 from backend.app.core.config import Settings
 from backend.app.db.models import JobEvent, ResearchJob
@@ -30,13 +30,13 @@ router = APIRouter(tags=["research-runs"])
 class StartRunRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
-    topic: str
+    topic: str = Field(max_length=500)
 
 
 class ReviewRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
-    comments: str = ""
+    comments: str = Field(default="", max_length=2000)
 
 
 def server_budgets(settings: Settings) -> dict[str, int]:
@@ -100,6 +100,8 @@ def create_run(
 ) -> JSONResponse:
     settings = current_settings(request)
     identity = call_db(lambda: identity_from_token(session, token))
+
+    require_consumer(request)
 
     def _start():
         return start_run(
@@ -166,7 +168,8 @@ def _review(
     action: str, run_id: str, body: ReviewRequest, request: Request, session: Session, token: str
 ) -> dict[str, object]:
     identity = call_db(lambda: identity_from_token(session, token))
-    job = call_db(lambda: request_review(session, run_id, identity.id, action, body.comments))
+    require_consumer(request)
+    job = call_db(lambda: request_review(session, run_id, identity.id, action, body.comments, max_active=current_settings(request).global_max_active_runs))
     wake_consumer(request)
     return public_job(job)
 

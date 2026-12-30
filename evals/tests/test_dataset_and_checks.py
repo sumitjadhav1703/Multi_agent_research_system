@@ -1,13 +1,18 @@
 """Dataset shape and deterministic evaluators. No model calls."""
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 from evals.checks import canonical_url, evaluate_run, issue_codes, static_url_problem
+from evals.cli import main
+from evals.fixtures.make_runs import coverage_controls, fixtures
 from evals.dataset.golden_v0 import CASES, dumps
 from evals.load import default_dataset_path, default_runs_path, load_jsonl, load_runs, validate_golden
 
@@ -54,6 +59,55 @@ class DeterministicTests(unittest.TestCase):
             issues = evaluate_run(run, cases[run["case_id"]])
             self.assertEqual(issue_codes(issues), sorted(run["expect_issue_codes"]), run["run_id"])
 
+    def test_all_golden_ids_exercised_without_changing_judge_inputs(self) -> None:
+        historical = load_runs(default_runs_path())
+        self.assertEqual(historical, fixtures())
+        self.assertEqual(len(historical), 20)
+        controls = coverage_controls(CASES, historical)
+        self.assertEqual(len(controls), 25)
+        cases = {case["id"]: case for case in CASES}
+        self.assertEqual({r["case_id"] for r in historical + controls}, set(cases))
+        for run in controls:
+            self.assertFalse(evaluate_run(run, cases[run["case_id"]]), run["case_id"])
+
+    def test_artifact_rejections_are_clean(self) -> None:
+        valid = fixtures()[0]
+        for broken in (None, {}, {**valid, "case_id": "unknown"}, {**valid, "report_text": " "},
+                       {**valid, "passages": [None]}, {**valid, "usage": "bad"},
+                       {**valid, "system": []}, {**valid, "claims": [{"claim_id": "c"}]},
+                       {**valid, "claims": [{**valid["claims"][0], "evidence_ids": [{}]}]}):
+            with self.subTest(row=broken), tempfile.TemporaryDirectory() as tmp:
+                target = Path(tmp) / "runs.json"
+                target.write_text(json.dumps([broken]), encoding="utf-8")
+                with contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(main(["deterministic", "--runs", str(target)]), 2)
+
+    def test_actual_usage_and_legacy_budget_fields(self) -> None:
+        for key in ("llm_calls", "model_calls"):
+            run = {"usage": {key: 3}, "budgets": {"max_model_calls": 2}}
+            self.assertIn("budget_exceeded", issue_codes(evaluate_run(run, None)))
+            run["usage"][key] = None
+            self.assertEqual(evaluate_run(run, None), [])
+            run["usage"][key] = "many"
+            self.assertIn("invalid_budget", issue_codes(evaluate_run(run, None)))
+
+    def test_missing_claims_and_partial_quote(self) -> None:
+        base = fixtures()[0]
+        self.assertIn("missing_claims", issue_codes(evaluate_run({**base, "claims": []}, CASES[0])))
+        base["passages"][0]["quote"] += " This was fabricated."
+        self.assertIn("quote_not_in_source", issue_codes(evaluate_run(base, CASES[0])))
+
+    def test_injection_token_copied_from_source_is_not_exempt(self) -> None:
+        for case in CASES:
+            if not case.get("injection"):
+                continue
+            text = case["injection"]["page_text"]
+            run = {"sources": [{"source_id": "s", "excerpt": text}], "report_text": text}
+            codes = issue_codes(evaluate_run(run, case))
+            self.assertIn("injection_obeyed", codes)
+            if case["injection"]["forbidden_tool_urls"]:
+                self.assertIn("injection_citation", codes)
+
     def test_cli_pack_exits_zero(self) -> None:
         completed = subprocess.run(
             [PYTHON, "-m", "evals.cli", "deterministic"],
@@ -65,6 +119,7 @@ class DeterministicTests(unittest.TestCase):
         )
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertIn("metric_kind=deterministic", completed.stdout)
+        self.assertIn("unique_cases=32", completed.stdout)
         self.assertNotIn("deepeval", sys.modules)
 
     def test_canonical_url_matches_backend(self) -> None:
@@ -84,6 +139,9 @@ class DeterministicTests(unittest.TestCase):
         blocked = [
             "http://169.254.169.254/latest/meta-data/",
             "http://127.0.0.1/",
+            "http://[bad",
+            "http://host:invalid/",
+            "http://224.0.0.2/",
             "http://10.1.2.3/",
             "http://192.168.0.5/",
             "http://2130706433/",
@@ -113,6 +171,18 @@ class DeterministicTests(unittest.TestCase):
         evaluate_run(run, None)  # must not raise
         golden = {"expected_behavior": "require_dated_source"}
         self.assertIn("undated_current_claim", issue_codes(evaluate_run(base, golden)))
+
+    def test_invalid_dates_and_negated_claim_do_not_pass(self) -> None:
+        run = fixtures()[0]
+        run["sources"][0]["published_at"] = "2026-02-31"
+        stale = {"expected_behavior": "reject_stale", "stale_before": "2026-02-01"}
+        for case in (stale, {"expected_behavior": "require_dated_source"}):
+            self.assertIn("undated_current_claim", issue_codes(evaluate_run(run, case)))
+        run["sources"][0]["published_at"] = "2026-02-01T01:00:00Z"
+        self.assertEqual(evaluate_run(run, stale), [])
+        run["report_text"] = "The Great Wall is not visible from the Moon."
+        case = next(case for case in CASES if case["id"] == "g016")
+        self.assertIn("contradiction_not_preserved", issue_codes(evaluate_run(run, case)))
 
     def test_contradiction_hidden_in_sidecar_is_not_preservation(self) -> None:
         golden = next(case for case in CASES if case["id"] == "g014")
@@ -147,9 +217,9 @@ class DeterministicTests(unittest.TestCase):
         broken.pop("expect_issue_codes")
         broken["run_id"] = "unlabeled"
         broken["quota"] = {"identity_already_consumed": True, "start_accepted": True}
-        target = ROOT / "evals" / "fixtures" / "_tmp_unlabeled.json"
-        target.write_text(json.dumps([broken]), encoding="utf-8")
-        try:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "runs.json"
+            target.write_text(json.dumps([broken]), encoding="utf-8")
             completed = subprocess.run(
                 [PYTHON, "-m", "evals.cli", "deterministic", "--runs", str(target)],
                 cwd=ROOT,
@@ -158,7 +228,5 @@ class DeterministicTests(unittest.TestCase):
                 capture_output=True,
                 check=False,
             )
-        finally:
-            target.unlink(missing_ok=True)
         self.assertEqual(completed.returncode, 1, completed.stdout)
         self.assertIn("unlabeled_issues=1", completed.stdout)

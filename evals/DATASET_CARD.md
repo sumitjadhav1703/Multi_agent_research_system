@@ -1,5 +1,11 @@
 # Golden set card — `golden-v0.1`
 
+## Changing the dataset
+
+Check [the authoring source](dataset/golden_v0.py) and [JSONL](dataset/golden_v0.jsonl) together. Preserve case IDs for existing questions and version changes to expected behavior. Review reference dates, synthetic controls and expected failure codes. From the repository root, run `python -m unittest discover -s evals/tests` and `python -m evals.cli deterministic`. Compare unique case coverage with the dataset size.
+
+Use the [evaluation guide](../docs/evals/DATASET_CARD.md) to interpret results. Keep the [historical judge table](../docs/evals/RESULTS.md) tied to its original fixtures.
+
 **File:** `evals/dataset/golden_v0.jsonl`  
 **Authoring source:** `evals/dataset/golden_v0.py`  
 **Reviewed:** 2026-11-07 by the test engineer who wrote the set  

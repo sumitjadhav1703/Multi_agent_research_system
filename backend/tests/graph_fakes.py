@@ -120,6 +120,7 @@ def verifier_supported(user: str) -> str:
                 {
                     "claim_id": claim_id,
                     "status": "supported",
+                    "supporting_quote": LAB_SENTENCE,
                     "verification_reason": "The quoted lab sentence matches the claim.",
                 }
                 for claim_id in claim_ids
@@ -128,7 +129,7 @@ def verifier_supported(user: str) -> str:
     )
 
 
-def verifier_status(status: str) -> Callable[[str], str]:
+def verifier_status(status: str, quote: str = "") -> Callable[[str], str]:
     def _build(user: str) -> str:
         import re
 
@@ -136,7 +137,7 @@ def verifier_status(status: str) -> Callable[[str], str]:
         return dumps(
             {
                 "results": [
-                    {"claim_id": claim_id, "status": status, "verification_reason": f"Marked {status}."}
+                    {"claim_id": claim_id, "status": status, "supporting_quote": quote, "verification_reason": f"Marked {status}."}
                     for claim_id in claim_ids
                 ]
             }

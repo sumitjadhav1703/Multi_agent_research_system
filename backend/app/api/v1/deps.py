@@ -10,7 +10,29 @@ from sqlalchemy.orm import Session
 
 from backend.app.core.config import Settings, get_settings
 from backend.app.jobs.errors import JobServiceError
+from backend.app.jobs.timeutil import add_days, utc_now
 from backend.app.jobs.turnstile import build_turnstile_verifier
+
+
+async def prepare_database(request: Request) -> None:
+    initialize = getattr(request.app.state, "ensure_database", None)
+    if initialize:
+        await initialize()
+
+
+def require_consumer(request: Request) -> None:
+    from backend.app.jobs.consumer import consumer_enabled
+
+    state = request.app.state
+    if consumer_enabled(state, current_settings(request).queue_consumer_enabled):
+        consumer = getattr(state, "consumer", None)
+        if consumer is None or not consumer.is_alive():
+            raise JobServiceError(503, "queue_unavailable", "Research queue is unavailable.")
+
+
+def apply_visibility(session: Session, settings: Settings) -> None:
+    if settings.data_retention_enabled:
+        session.info["retention_cutoff"] = add_days(utc_now(), -settings.data_retention_days)
 
 
 def get_session(request: Request) -> Iterator[Session]:
@@ -22,6 +44,7 @@ def get_session(request: Request) -> Iterator[Session]:
     except SQLAlchemyError:
         raise JobServiceError(503, "database_unavailable", "Database is unavailable.") from None
     try:
+        apply_visibility(session, current_settings(request))
         yield session
     finally:
         session.close()
@@ -65,7 +88,10 @@ def call_db(action):
 
 
 def wake_consumer(request: Request) -> None:
-    """Tell the queue consumer there is work now; it idles on a long poll otherwise."""
+    """Signal committed changes to the sleeping consumer and stream readers."""
+    from backend.app.jobs.persist import signal_change
+
+    signal_change()
     consumer = getattr(request.app.state, "consumer", None)
     if consumer is not None:
         consumer.wake()

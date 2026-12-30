@@ -28,7 +28,7 @@ export function MarkdownView({
           return "";
         }}
         components={{
-          a: ({ href, children }) => renderLink(href, children, runId, allowed),
+          a: ({ href, children }) => renderLink(href, children, runId, allowed, citationIds),
           img: ({ src, alt }) => renderImage(src, alt, allowed),
         }}
       >
@@ -43,9 +43,13 @@ function renderLink(
   children: ReactNode,
   runId: string,
   allowed: Set<string>,
+  citationIds: readonly string[],
 ) {
   if (href?.startsWith("#cite-")) {
-    const id = decodeURIComponent(href.slice("#cite-".length));
+    // Stored IDs use only letters, digits, underscores and hyphens. Never decode
+    // arbitrary model text or treat an unknown fragment as verified evidence.
+    const id = href.slice("#cite-".length);
+    if (!citationIds.includes(id)) return <span>{children}</span>;
     const param = id.startsWith("cl") ? "claim" : id.startsWith("src_") ? "source" : "passage";
     return (
       <Link className="citation" to={`/runs/${runId}/evidence?${param}=${encodeURIComponent(id)}`}>

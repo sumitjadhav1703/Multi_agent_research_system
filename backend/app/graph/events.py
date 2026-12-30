@@ -6,6 +6,8 @@ only append events; they do not pick the monotonic id.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 from typing import Any
 
 
@@ -16,7 +18,12 @@ def emit(event_type: str, node: str, payload: dict[str, Any] | None = None) -> d
         "payload": _sanitize(payload or {}),
     }
     try:
-        from langgraph.config import get_stream_writer
+        from langgraph.config import get_config, get_stream_writer
+
+        # Checkpoint steps are stable on replay. Parallel workers can finish out of order.
+        step = get_config()["metadata"]["langgraph_step"]
+        identity = json.dumps([step, node, event_type, event["payload"]], sort_keys=True)
+        event["event_key"] = hashlib.sha256(identity.encode()).hexdigest()
 
         get_stream_writer()(event)
     except Exception:

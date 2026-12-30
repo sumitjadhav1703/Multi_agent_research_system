@@ -1,6 +1,7 @@
 """The judge stays off unless a person opts in. Scores are never invented."""
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import re
@@ -9,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from evals.dataset.golden_v0 import CASES
 from evals.judge import (
@@ -21,7 +23,6 @@ from evals.load import default_runs_path
 
 ROOT = Path(__file__).resolve().parents[2]
 PYTHON = sys.executable
-DEEPEVAL_PROBE = Path("/tmp/deepeval_inspect")
 
 
 class PlanningTests(unittest.TestCase):
@@ -65,13 +66,41 @@ class PlanningTests(unittest.TestCase):
             os.environ.pop("GEMINI_API_KEY", None)
             os.environ.pop("GOOGLE_API_KEY", None)
             with self.assertRaises(JudgeConfigError):
-                execute_judge(CASES[:1], [{"case_id": "g001", "system": "fixture"}], measure=True)
+                execute_judge(CASES[:1], [{"case_id": "g001", "system": "fixture", "report_text": "Canberra."}], measure=True)
         finally:
             for key, value in saved.items():
                 if value is None:
                     os.environ.pop(key, None)
                 else:
                     os.environ[key] = value
+
+    @patch.dict(os.environ, {"RM_EVAL_JUDGE": "1"})
+    def test_invalid_batch_never_starts_a_judge(self) -> None:
+        valid = {"case_id": "g001", "report_text": "Canberra."}
+        with patch("evals.judge._import_deepeval_version") as load:
+            for invalid in ({"case_id": "g001"}, {**valid, "case_id": "unknown"}):
+                with self.assertRaises(JudgeConfigError):
+                    execute_judge(CASES, [valid, invalid], measure=False)
+        load.assert_not_called()
+
+    @patch.dict(os.environ, {"RM_EVAL_JUDGE": "1"})
+    @patch("evals.judge._test_case", return_value=object())
+    def test_bad_scores_and_private_failures_are_safe(self, _case) -> None:
+        class Metric:
+            def measure(self, _test_case):
+                if score is None:
+                    raise RuntimeError("sensitive provider body")
+                return score
+
+        for score in (float("nan"), float("inf"), -0.1, 1.1, True, None):
+            report = execute_judge(
+                CASES, [{"case_id": "g001", "report_text": "Canberra."}],
+                measure=True, metric_builder=lambda name: Metric(),
+            )
+            relevance = report["cases"][0]["metrics"][1]
+            self.assertEqual(relevance["status"], "error")
+            self.assertIsNone(relevance["score"])
+            self.assertNotIn("sensitive provider body", json.dumps(report))
 
     def test_errors_leave_score_null(self) -> None:
         class Boom:
@@ -127,7 +156,7 @@ class CommandGateTests(unittest.TestCase):
         self.assertNotIn("deepeval", workflow.lower())
         self.assertNotIn("deepeval", requirements.lower())
 
-    @unittest.skipUnless(DEEPEVAL_PROBE.is_dir(), "local DeepEval probe directory is absent")
+    @unittest.skipUnless(importlib.util.find_spec("deepeval"), "optional DeepEval package is absent")
     def test_dry_run_constructs_litellm_model_without_reading_env_file(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             env_file = Path(tmp) / ".env"
@@ -147,7 +176,6 @@ class CommandGateTests(unittest.TestCase):
                 ],
                 extra_env={
                     "RM_EVAL_JUDGE": "1",
-                    "PYTHONPATH": f"{ROOT}{os.pathsep}{DEEPEVAL_PROBE}",
                     "DEEPEVAL_DISABLE_DOTENV": "1",
                     "LITELLM_MODE": "PRODUCTION",
                 },

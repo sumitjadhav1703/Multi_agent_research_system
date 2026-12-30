@@ -32,6 +32,8 @@ _SENSITIVE_KEYS = {
     "accesstoken",
     "refreshtoken",
     "bearertoken",
+    "guesttoken",
+    "turnstiletoken",
     "bearer",
     "databaseurl",
     "connectionstring",

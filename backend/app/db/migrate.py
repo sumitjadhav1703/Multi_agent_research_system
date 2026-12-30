@@ -15,6 +15,13 @@ def apply_migrations(engine: Engine, *, directory: Path | None = None) -> list[s
     root = directory or MIGRATIONS_DIR
     applied_now: list[str] = []
     with engine.begin() as conn:
+        if conn.dialect.name == "postgresql":
+            # Serialize overlapping cold starts, including first creation of the version table.
+            conn.exec_driver_sql("SET LOCAL lock_timeout = '5s'")
+            conn.exec_driver_sql("SELECT pg_advisory_xact_lock(hashtext('researchmind.schema_migrations'))")
+        elif conn.dialect.name == "sqlite" and not conn.connection.driver_connection.in_transaction:
+            # Python 3.13 sqlite3 defaults to legacy transaction control, which skips BEGIN for DDL.
+            conn.exec_driver_sql("BEGIN IMMEDIATE")
         conn.execute(
             text(
                 """

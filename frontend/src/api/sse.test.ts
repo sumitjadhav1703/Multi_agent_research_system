@@ -145,6 +145,36 @@ describe("run stream", () => {
     expect(missing.onClosed).not.toHaveBeenCalled();
   });
 
+  it("stops after receiving the review snapshot", async () => {
+    const result = await driveStream((init) => {
+      init.onmessage?.({ event: "snapshot", data: JSON.stringify({ run_id: "run-1" }) });
+      init.onmessage?.({ event: "stream.closed", data: JSON.stringify({ status: "review_required" }) });
+    });
+    expect(result.calls).toBe(1);
+    expect(result.onClosed).toHaveBeenCalledWith("review_required");
+    expect(result.onDrop).not.toHaveBeenCalled();
+  });
+
+  it("backs off between outages and cleans up abort listeners", async () => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    const added = vi.spyOn(controller.signal, "addEventListener");
+    const removed = vi.spyOn(controller.signal, "removeEventListener");
+    vi.mocked(fetchEventSource).mockRejectedValue(new Error("network"));
+    try {
+      const pending = consumeRunStream(handlers(controller.signal));
+      await vi.advanceTimersByTimeAsync(3200);
+      expect(fetchEventSource).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1400);
+      expect(fetchEventSource).toHaveBeenCalledTimes(3);
+      controller.abort();
+      await pending;
+      expect(removed.mock.calls.length).toBe(added.mock.calls.length);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("finishes when stream.closed status is rejected", async () => {
     const result = await driveStream((init) => {
       init.onmessage?.({ event: "stream.closed", data: JSON.stringify({ status: "rejected" }) });

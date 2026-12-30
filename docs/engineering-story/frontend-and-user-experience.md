@@ -1,8 +1,14 @@
 # Frontend and user experience
 
+## Changing progress and evidence views
+
+Follow [the SSE client](../../frontend/src/api/sse.ts) through [the channel hook](../../frontend/src/hooks/useRunChannel.ts) to [the run view](../../frontend/src/domain/runView.ts). Verify persisted progress after reconnect, the review pause and a missing or incomplete assessment. Show safe warning text even when there are no claims. Check the numbered source links against the displayed evidence.
+
+The [fixture browser check](../review-followup.md) used 390 px and 1280 px widths. Repeat both with synthetic data after layout changes. Record overflow, navigation and focus issues separately from hosted results.
+
 **V1 UI:** Streamlit `v1/app.py` (baseline only — **not** the ResearchMind 2.0 frontend)  
-**V2 UI:** React + TypeScript + Vite under `frontend/` — **IMPLEMENTED · VERIFIED** (lint, typecheck, 47 unit tests, production build)  
-**Live:** https://researchmind-console.vercel.app (`sin1`)
+**V2 UI:** React + TypeScript + Vite under `frontend/` — [verified offline](../TEST_INVENTORY.md) with lint, types, Vitest and a production build\
+**Previous deployment:** https://researchmind-console.vercel.app (`sin1`)
 
 ---
 

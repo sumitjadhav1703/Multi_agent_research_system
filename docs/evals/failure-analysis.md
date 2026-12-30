@@ -1,5 +1,13 @@
 # Failure analysis
 
+## How to investigate a regression
+
+1. Match the case ID and expected codes against the [fixture file](../../evals/fixtures/runs.json) or its generated control. An expected rejection is a passing check.
+2. For a graph regression, compare selected passages, extracted claims, quote checks and the verifier outcome in order. The [15 scripted controls](../review-followup.md) include deliberate extraction and verification faults. Count false support separately from missing support.
+3. Record the revision, data version, sanitized inputs, expected outcome and command. Keep timeouts and null scores separate from numeric errors. Preserve the original [published results](RESULTS.md).
+
+## Historical fixture review
+
 No V1 or V2 research run has been scored. The 2026-11-09 judge runs (Gemini probe, then the full Meta Muse run) scored fixture artifacts only.
 
 The earlier Gemini probe on `clean_factual` (g001) and `contradiction_kept` (g014), DeepEval 4.3.3 and `gemini/gemini-flash-latest`, produced one numeric score and seven nulls on eligible metrics. Four nulls are `TimeoutError` after 88.5 seconds per attempt. Three nulls on g014 are LiteLLM `ServiceUnavailableError` / Gemini HTTP 503, "This model is currently experiencing high demand." Those are provider and timeout failures, not disagreement with a saved research system. Details are in `docs/evals/RESULTS.md`.

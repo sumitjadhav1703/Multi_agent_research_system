@@ -20,11 +20,12 @@ RoleName = Literal["planner", "researcher", "verifier", "writer", "eval_judge"]
 # supported but not a default: on 2026-11-11 every probed NIM model 404'd, timed out or was unavailable.
 # meta/ Muse is the owner-approved paid last resort, used only when a role's free chain fails.
 OPENROUTER_FREE_MODEL = "openrouter/nvidia/nemotron-3.5-super-vl:free"
+APPROVED_META_MODEL = "meta/muse-spark-1.3-contributor"
 DEFAULT_FREE_ALLOWLIST: tuple[str, ...] = (
     "groq/openai/gpt-oss-20b",
     "groq/openai/gpt-oss-120b",
     OPENROUTER_FREE_MODEL,
-    "meta/muse-spark-1.3-contributor",
+    APPROVED_META_MODEL,  # legacy allowlist entry, rejected as an ordinary deployment
     "mock/free-model",
 )
 
@@ -57,6 +58,7 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore",
         case_sensitive=False,
+        hide_input_in_errors=True,
     )
 
     app_env: str = Field(default="development", alias="APP_ENV")
@@ -116,7 +118,7 @@ class Settings(BaseSettings):
         default=None, alias="EVAL_JUDGE_FALLBACK_MODEL"
     )
 
-    # Router reliability — keep small; LiteLLM owns retries (underlying SDK retries = 0).
+    # ModelClient counts explicit retries. Router and underlying SDK retries stay off.
     litellm_num_retries: int = Field(default=0, alias="LITELLM_NUM_RETRIES")
     litellm_request_timeout: float = Field(default=45.0, alias="LITELLM_REQUEST_TIMEOUT")
 
@@ -126,7 +128,7 @@ class Settings(BaseSettings):
     database_url: str | None = Field(default=None, alias="DATABASE_URL")
     queue_consumer_enabled: bool = Field(default=True, alias="QUEUE_CONSUMER_ENABLED")
     queue_poll_seconds: float = Field(default=0.5, alias="QUEUE_POLL_SECONDS")
-    # Idle wait between lease polls; a new or resumed job wakes the consumer early.
+    # Upper bound on database retry delays. An empty queue waits for a signal.
     queue_idle_poll_seconds: float = Field(default=300.0, alias="QUEUE_IDLE_POLL_SECONDS")
     job_lease_seconds: int = Field(default=60, alias="JOB_LEASE_SECONDS")
     job_heartbeat_seconds: int = Field(default=15, alias="JOB_HEARTBEAT_SECONDS")
@@ -258,6 +260,10 @@ class Settings(BaseSettings):
 
     def meta_last_resort_active(self) -> bool:
         """True when last-resort Muse may run after the free chain is exhausted."""
+        if self.app_env.lower() != "production" and not self.use_mock_provider:
+            return False
+        if self.meta_last_resort_model != APPROVED_META_MODEL:
+            return False
         if self.meta_last_resort_enabled is not True or not self.resolved_meta_api_key():
             return False
         try:
@@ -286,17 +292,31 @@ class Settings(BaseSettings):
             raise ValueError("FREE_MODEL_ALLOWLIST must contain at least one model ID.")
 
         for model_id in self.configured_model_ids():
+            if model_id.strip().lower().startswith(("meta/", "meta_llama/")):
+                raise ValueError("Meta is reserved for the approved last resort.")
             _assert_model_allowed(model_id, allow)
         last_resort = (self.meta_last_resort_model or "").strip()
         if not last_resort:
             raise ValueError("META_LAST_RESORT_MODEL cannot be empty.")
-        if not last_resort.lower().startswith("meta/"):
+        if self.meta_last_resort_model != APPROVED_META_MODEL:
             raise ValueError(
                 "META_LAST_RESORT_MODEL must be a LiteLLM meta/ Muse route "
                 f"(got '{last_resort}'). Refusing so a Meta key is never sent elsewhere."
             )
         if self.meta_last_resort_enabled is True:
             _assert_model_allowed(last_resort, allow)
+        if self.app_env.lower() == "production" and self.turnstile_secret_key and not self.cors_origin_list:
+            raise ValueError("Turnstile requires production CORS_ORIGINS.")
+        if not 0 < self.job_heartbeat_seconds < self.job_lease_seconds or self.job_max_attempts < 1:
+            raise ValueError("Set a positive heartbeat below the lease duration and at least one attempt.")
+        if not 0 < self.queue_poll_seconds <= self.queue_idle_poll_seconds < float("inf"):
+            raise ValueError("Invalid queue retry intervals.")
+        if not 0 < self.litellm_request_timeout < float("inf") or not 0 <= self.litellm_num_retries <= 2:
+            raise ValueError("Set a finite provider timeout and 0–2 retries.")
+        if self.global_max_active_runs < 1 or self.global_daily_run_cap < 1 or self.guest_token_ttl_hours < 1:
+            raise ValueError("Set positive quota limits and a positive guest token lifetime.")
+        if self.max_run_wall_clock_seconds < 0 or self.max_model_calls_per_run < 0:
+            raise ValueError("Run budgets cannot be negative.")
         if self.data_retention_days < 1:
             raise ValueError("DATA_RETENTION_DAYS must be at least 1.")
         if self.data_retention_interval_seconds < 1:

@@ -8,7 +8,7 @@
     report: {
       version: 1,
       markdown:
-        "# Verified Claim Ledger Report\n\nStored finding cites [ev_sq1_1](#cite-ev_sq1_1).\n\nThe transit network improved reliability in published city reports.\n\nYear-over-year on-time performance rose in the published city note used for this run.\n\nClaims that go beyond the stored passage stay marked insufficient rather than invented.\n\nUse Evidence to read the exact quote that supports each citation id.",
+        "# Verified Claim Ledger Report\n\nStored finding cites ev_sq1_1.\n\nThe transit network improved reliability in published city reports.\n\nYear-over-year on-time performance rose in the published city note used for this run.\n\nClaims that go beyond the stored passage stay marked insufficient rather than invented.\n\nUse Evidence to read the exact quote that supports each citation id.",
       approval_state: "approved",
       created_at: "2026-11-07T00:00:00Z",
     },
@@ -125,7 +125,7 @@
     if (url.includes("/events/stream")) {
       return sse([
         `event: snapshot\ndata: ${JSON.stringify(SNAPSHOT)}\n\n`,
-        `event: stream.closed\ndata: {}\n\n`,
+        `event: stream.closed\ndata: {"status":"completed"}\n\n`,
       ]);
     }
     if (url.includes("/events")) return json({ run_id: "run-1", events: EVENTS });

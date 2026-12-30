@@ -1,13 +1,37 @@
 # ResearchMind 2.0 deployment report
 
-> **Mixed doc.** The live URL table and the dated follow-up measurements are the current deployed record. "What was verified", "What was not verified", "Demo script", and "Checklist before any public URL" are the 2026-11-07 pre-deploy record; the stack has since been deployed (Render `researchmind-api-sg`, Vercel, Cloudflare Worker, Neon). Superseded items carry a note. Current overview: [`README.md`](../README.md).
+## Release procedure for PR #20
+
+**Hold before merge.** The [preflight evidence](IMPLEMENTATION_STATUS.md) covers local tests and CI. The deployment records below describe earlier revisions. A preview, successful image build or historical URL cannot identify the version currently serving traffic.
+
+### Before approving a merge
+
+1. Compare the reviewed PR SHA, current `main` and checks. Resolve the [dependency blockers](dependency-review.md) or document an explicit security decision. Record the existing API, frontend and Worker revisions for rollback.
+2. Confirm a recovery point, maintenance window and no active or queued jobs. Confirm the [migration procedure](migration-0003.md), one worker, durable saver URL and tolerable lock time. A real visitor can trigger initialization immediately after rollout. If data deletion is prohibited and expired rows could be cleaned up, hold the release.
+3. Keep Worker crons empty and the GitHub liveness workflow manual. Do not add a scheduled cleanup job. Confirm the expected automatic deployment paths before asking the owner for explicit merge and deployment approval.
+
+### After explicit approval
+
+1. Merge once. Record the resulting `main` SHA and timestamp. Follow existing Render and Vercel deployments. The [Worker workflow](../.github/workflows/deploy-mcp-worker.yml) handles `main` changes under `mcp-server/**` or to its own file. Check for overlapping automation before any manual action.
+2. Match service versions to the merge using deploy metadata and logs. Check `/api/v1/health/live` first. Confirm `/` and `/app/` on desktop and mobile and the Worker version. Stop on critical errors or revision drift.
+3. Only after confirming database effects, check `/api/v1/health/ready`, the 0003 marker, checkpoint setup and consumer health. Readiness can wake Postgres, apply migrations, delete expired rows and start queued work. Redact credentials and user content from evidence.
+4. Obtain separate approval for a single public topic and a verified free-only route. Render permits paid fallback and there is no per-run opt-out. If cost cannot be bounded to zero, stop before submission. Confirm available search credits, one guest, one key, at most four basic searches, six sources and twelve model attempts. Verify SSE, citations, review and quota deltas. Select either approval or cancellation as the terminal action and cover the other offline.
+5. Record timings for cold start if actually observed, API responses, first event and completion. Record errors, quota changes and available service metrics. Mark missing data as unmeasured. Keep synthetic timings separate.
+
+### Stop and recovery
+
+On a critical failure, stop checks and propose rollback to the recorded healthy versions. Obtain approval before acting. Avoid overlapping consumers. If 0003 failed, verify the old marker and transaction outcome. If it committed, keep the columns and marker, pause processing and reconcile reservations before resuming. The prior build can resume idle polling and cannot maintain the new counters. Never restore or delete data as a routine application rollback.
+
+## Historical deployment record
+
+The dated observations and demo commands below apply to their original deployments. Use the procedure above for current releases.
 
 **Date:** 2026-11-07  
 **Author:** Cursor Auto/Composer parent (deploy session). Earlier artifact author was Grok 4.7 (user-authorized), not Sonnet 5.  
 **Profile intended:** Profile A — one Render Free web service, Neon Postgres, one static frontend, one Cloudflare Worker.  
 **Region target:** Singapore / Asia Pacific (user request after the first US deploy).
 
-## Live public URLs (Singapore)
+### Previously recorded public URLs (Singapore)
 
 | Surface | Region | URL | Smoke check |
 |---|---|---|---|
@@ -95,7 +119,7 @@ Startup already fails closed when `ALLOW_PAID_MODELS` is true, a role model is o
 
 The entrypoint passes `--proxy-headers --forwarded-allow-ips='*'`. That trusts `X-Forwarded-*` from whatever connects to the container. It is there so Render's proxy can present HTTPS. It is not a pinned proxy allowlist.
 
-The queue consumer still starts from the FastAPI lifespan when a database is configured and `QUEUE_CONSUMER_ENABLED` is true. An external model call in flight during a restart can run again. This deploy does not make provider calls exactly once.
+With a database configured and `QUEUE_CONSUMER_ENABLED` true, the lifespan registers initialization for the first database-backed request. An external model call in flight during a restart can run again. This deploy does not make provider calls exactly once.
 
 ## Demo script (not run)
 
@@ -152,7 +176,7 @@ No new secret was written to git. `.env` was not read.
 ## Known limits
 
 - One Render instance and one Uvicorn worker. This is a single-process demo. Free web services sleep and the disk is ephemeral. Jobs belong in Neon, not in the container filesystem.
-- Keep-awake: a Cloudflare Worker cron (`*/10`, in `mcp-server`) pings `/api/v1/health/live`. `.github/workflows/keep-api-awake.yml` is manual only because GitHub throttled its schedule. Neon idle queue polling is `QUEUE_IDLE_POLL_SECONDS=300` so it can scale to zero. Not an SLA.
+- The repository configures no scheduled keep-awake requests. The consumer waits without polling when no work is pending. The first database-backed request, including a readiness check, can wake Neon. After a cold restart, recovery also waits for such a request.
 - Render Free was not upgraded. No memory or latency trigger was measured, so there is no basis to move to a paid plan.
 - HTML fetch uses in-process egress-style IP dial (`backend/app/security/egress_fetch.py`) via `scrape_url` in `backend/app/research/fetch.py` (overall read deadline; no longer root `tools.py`). **No separate egress proxy** — R04 remains partially mitigated, not closed.
 - Live Gemini on 2026-11-09 returned HTTP **503** (`ServiceUnavailableError`). Capability matrix is recorded as failed that day; re-run when the provider recovers. Do not treat a prior Flash-latest eval probe as a full role matrix pass.

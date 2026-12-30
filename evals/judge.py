@@ -132,6 +132,17 @@ def execute_judge(
         raise JudgeDisabled(
             "Set RM_EVAL_JUDGE=1 to run the offline judge. Public requests must not set this."
         )
+    by_case = {case["id"]: case for case in cases}
+    if not runs:
+        raise JudgeConfigError("No saved runs to judge.")
+    # Reject the entire batch before spending quota on any earlier rows.
+    for run in runs:
+        if not isinstance(run, dict) or not isinstance(run.get("case_id"), str) or run["case_id"] not in by_case:
+            raise JudgeConfigError("Unknown case_id in saved runs.")
+        if "system" in run and not isinstance(run["system"], str):
+            raise JudgeConfigError("Invalid system in saved runs.")
+        if not isinstance(run.get("report_text"), str) or not run["report_text"].strip():
+            raise JudgeConfigError("Missing report_text in saved runs.")
     prepare_eval_environment()
     if measure and metric_builder is None and not _credential_present():
         raise JudgeConfigError(
@@ -151,20 +162,9 @@ def execute_judge(
 
         if not measure:
             constructor_probe = {name: builder(name).__class__.__name__ for name in METRIC_NOTES}
-    by_case = {case["id"]: case for case in cases}
     case_rows = []
     for run in runs:
-        golden = by_case.get(run.get("case_id"))
-        if golden is None:
-            case_rows.append(
-                {
-                    "case_id": run.get("case_id"),
-                    "system": run.get("system"),
-                    "metrics": [],
-                    "error": "case_id is not in the golden set",
-                }
-            )
-            continue
+        golden = by_case[run["case_id"]]
         metrics = []
         for planned in plan_judge_metrics(golden, run):
             row = dict(planned)
@@ -183,13 +183,13 @@ def execute_judge(
             except Exception as exc:  # noqa: BLE001 — record the failure, do not invent a score
                 row["status"] = "error"
                 row["score"] = None
-                row["reason"] = f"{type(exc).__name__}: {exc}"
+                row["reason"] = f"Judge failed ({type(exc).__name__})"
                 metrics.append(row)
                 continue
-            if isinstance(score, bool) or not isinstance(score, (int, float)):
+            if isinstance(score, bool) or not isinstance(score, (int, float)) or not 0 <= score <= 1:
                 row["status"] = "error"
                 row["score"] = None
-                row["reason"] = "judge returned no numeric score"
+                row["reason"] = "judge score must be a finite number between 0 and 1"
             else:
                 row["status"] = "scored"
                 row["score"] = float(score)

@@ -146,7 +146,22 @@ def traced_graph_node(node_name: str, fn: Callable[..., Any]) -> Callable[..., A
         state = args[0] if args else kwargs.get("state")
         with start_span(span_name, node=node_name, **_state_fields(state)) as span:
             try:
-                return fn(*args, **kwargs)
+                result = fn(*args, **kwargs)
+                if isinstance(result, dict) and isinstance(state, dict):
+                    claims = result.get("claims", [])
+                    if "claims" in result:
+                        span.set(claims_kept=len(claims), passages_seen=len(state.get("passages", [])))
+                    if node_name == "verify":
+                        for verdict in ("supported", "contradictory", "insufficient"):
+                            span.set(**{verdict: sum(c.get("status") == verdict for c in claims)})
+                    for event in result.get("events", []):
+                        if event.get("type") == "extract.completed":
+                            span.set(claims_proposed=event["payload"]["proposed"])
+                    for key in ("llm_calls", "prompt_tokens", "completion_tokens"):
+                        value = (result.get("usage") or {}).get(key)
+                        if isinstance(value, int):
+                            span.set(**{key: value - ((state.get("usage") or {}).get(key) or 0)})
+                return result
             except Exception as exc:
                 # LangGraph uses GraphInterrupt to pause for human review.
                 if type(exc).__name__ == "GraphInterrupt":

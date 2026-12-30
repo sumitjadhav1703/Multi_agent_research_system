@@ -594,6 +594,10 @@ button {
     filter: none !important;
   }
 
+  .mobile-menu {
+    transform: translateX(-50%) !important;
+  }
+
   .headline,
   .headline-line {
     color: #fff;

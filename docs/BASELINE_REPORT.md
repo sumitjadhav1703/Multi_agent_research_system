@@ -1,5 +1,7 @@
 # ResearchMind V1 — Baseline Report
 
+For regression work use [the isolated V1 setup](../README.md#testing-and-ci) and [V1 guide](../v1/README.md). Preserve the original inputs and dated results. The [V2 release changes](IMPLEMENTATION_STATUS.md) affect a separate application.
+
 > **Historical record (2026-11-07, commit `f1881b9`).** Describes V1 as it was when frozen, when V1 files sat at the repo root. Today V1 lives in `v1/` (run `streamlit run v1/app.py`; tests: `cd v1 && python -m unittest discover -s tests`, 16 tests as of 2026-11-10), is not deployed, and `.cursor/` / `.impeccable/` / `CURSOR_IMPLEMENTATION_PLAN.md` are no longer in the repo. Current docs: [`README.md`](../README.md), [`IMPLEMENTATION_STATUS.md`](IMPLEMENTATION_STATUS.md). The tree and commands below show the root layout at freeze time.
 
 **Date:** 2026-11-07  

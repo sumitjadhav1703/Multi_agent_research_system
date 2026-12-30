@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { cancelRun, reviewRun } from "../api/client";
 import { useToken } from "../auth/token";
+import { runStore } from "../state/runStore";
 import { ErrorText } from "./ui";
 
 export function ReviewForm({ runId, canRevise = true }: { runId: string; canRevise?: boolean }) {
@@ -10,8 +11,11 @@ export function ReviewForm({ runId, canRevise = true }: { runId: string; canRevi
   const [comments, setComments] = useState("");
   const mutation = useMutation({
     mutationFn: (action: "approve" | "revise" | "reject") => reviewRun(token ?? "", runId, action, comments),
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ["run", runId] });
+    onSuccess: (run) => {
+      // A revision can return to review before a status refresh sees the queued state.
+      queryClient.setQueryData(["run", runId], run);
+      runStore.setConnection(runId, "idle");
+      void queryClient.invalidateQueries({ queryKey: ["run", runId] });
     },
   });
 
@@ -54,9 +58,11 @@ export function CancelRun({ runId }: { runId: string }) {
   const [confirming, setConfirming] = useState(false);
   const mutation = useMutation({
     mutationFn: () => cancelRun(token ?? "", runId),
-    onSuccess: async () => {
+    onSuccess: (run) => {
       setConfirming(false);
-      await queryClient.invalidateQueries({ queryKey: ["run", runId] });
+      queryClient.setQueryData(["run", runId], run);
+      void queryClient.invalidateQueries({ queryKey: ["run", runId] });
+      void queryClient.invalidateQueries({ queryKey: ["usage"] });
     },
   });
 

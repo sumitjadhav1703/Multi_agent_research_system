@@ -40,6 +40,8 @@ class ResearchState(TypedDict, total=False):
     citation_report: dict[str, Any]
     needs_followup: bool
     terminal_failure: bool
+    extraction_failed: bool
+    verifier_unavailable: bool
 
 
 def empty_usage() -> dict[str, Any]:

@@ -1,5 +1,11 @@
 # Optimization and experiments register
 
+## Completed offline comparison
+
+For the [15 scripted controls](../review-followup.md), the revised graph used 20 simulated searches and 67 model attempts, down from 23 and 76. Correct support rose from 5 to 8 and false support fell from 2 to 0. Median local time rose from 44.75 ms to 51.40 ms. The experiment supports a reduction in simulated requests. Hosted latency and savings remain unknown.
+
+For the next comparison, save `python -m evals.graph_quality` output for each revision in the same environment. Keep test inputs, concurrency and warm-up consistent. Report failures as well as medians. The proposed live experiments below require separate approval.
+
 **Rule:** no experiment is “successful” without measured results. Most entries are **PLANNED** or **RUNNING (code shipped, metrics pending)**.
 
 ---
@@ -16,7 +22,7 @@
 | E06 | URL+hash dedupe lowers duplicates | No merge dedupe | Merge node | Duplicate ratio | NOT MEASURED | — | Keep | IMPLEMENTED |
 | E07 | Passage grounding reduces invented cites | V1 writer free-form | claim_grounded + validate_citations | Deterministic tests | Unit tests PASS; live rate NOT MEASURED | May mark insufficient | Keep | IMPLEMENTED |
 | E08 | Claim verification improves faithfulness | Critic-only V1 | Verify node | DeepEval faithfulness | NOT MEASURED on V1/V2 (fixture-only judge run exists) | Extra tokens | Keep code; measure offline | PENDING |
-| E09 | Free multi-provider failover raises completion | Single Groq V1 | LiteLLM allowlist fallbacks | Failure/completion rates | Partial live smoke only | Complexity | Keep free-only | PARTIAL |
+| E09 | Free multi-provider failover raises completion | Single Groq V1 | LiteLLM allowlist fallbacks | Failure/completion rates | Partial live smoke only | Complexity | Allow only the approved production Meta exception | PARTIAL |
 | E10 | Zero router retries reduce double-bill | SDK retries >0 | num_retries=0 | Timeout injection tests | Design rationale; cost NOT MEASURED | Less resilience | Keep | IMPLEMENTED |
 | E11 | SSE beats polling for UX | Streamlit status | SSE + replay | Qualitative + reconnect tests | Unit VERIFIED; hosted NOT MEASURED | Connection handling | Keep | IMPLEMENTED |
 | E12 | Postgres leases survive restart | Session state V1 | SKIP LOCKED + checkpoints | Local durability tests | Local VERIFIED; Neon NOT MEASURED | At-least-once LLM | Keep | IMPLEMENTED |

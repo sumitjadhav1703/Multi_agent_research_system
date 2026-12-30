@@ -19,8 +19,7 @@ ROLE_ALIASES: dict[RoleName, str] = {
 def _deployment(alias: str, model_id: str, api_key: str | None) -> dict[str, Any]:
     params: dict[str, Any] = {
         "model": model_id,
-        "timeout": None,  # set on Router
-        "max_retries": 0,  # LiteLLM owns retries; avoid SDK multiplication
+        "max_retries": 0,  # ModelClient owns retries
     }
     if api_key:
         params["api_key"] = api_key
@@ -82,8 +81,8 @@ def create_router(settings: Settings, *, force_mock: bool | None = None) -> Any:
 
     return Router(
         model_list=model_list,
-        fallbacks=fallbacks,
-        num_retries=settings.litellm_num_retries,
+        fallbacks=[],  # ModelClient charges and dispatches each attempt explicitly.
+        num_retries=0,
         timeout=settings.litellm_request_timeout,
         set_verbose=False,
     )

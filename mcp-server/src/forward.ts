@@ -85,6 +85,7 @@ export async function forwardApi(input: ForwardRequest): Promise<ForwardResult> 
 
   const fetchImpl = input.fetchImpl ?? fetch;
   let response: Response;
+  let parsed: unknown;
   try {
     response = await fetchImpl(`${origin}${input.path}`, {
       method: input.method,
@@ -94,6 +95,14 @@ export async function forwardApi(input: ForwardRequest): Promise<ForwardResult> 
       cache: "no-store",
       redirect: "error",
     });
+    const declared = Number(response.headers.get("content-length") ?? "0");
+    if (Number.isFinite(declared) && declared > MAX_UPSTREAM_BYTES) {
+      await response.body?.cancel();
+      return tooLarge();
+    }
+    const read = await readCapped(response);
+    if (!read.ok) return read.failure;
+    parsed = parseJson(read.text);
   } catch (error) {
     if (isTimeout(error)) {
       return {
@@ -111,27 +120,13 @@ export async function forwardApi(input: ForwardRequest): Promise<ForwardResult> 
     };
   }
 
-  const declared = Number(response.headers.get("content-length") ?? "0");
-  if (Number.isFinite(declared) && declared > MAX_UPSTREAM_BYTES) {
-    await response.body?.cancel();
-    return {
-      ok: false,
-      status: 502,
-      code: "response_too_large",
-      message: "The research API response exceeded the worker size cap.",
-    };
-  }
-
-  const read = await readCapped(response);
-  if (!read.ok) return read.failure;
-  const parsed = parseJson(read.text);
   if (!response.ok) {
     const code = stringField(parsed, "code") ?? "upstream_error";
     const message = stringField(parsed, "message") ?? "The research API returned an error.";
     return {
       ok: false,
       status: response.status,
-      code: clip(code, 80),
+      code: clip(redactText(code, input.token), 80),
       message: clip(redactText(message, input.token), 300),
     };
   }
@@ -150,6 +145,15 @@ function isTimeout(error: unknown): boolean {
   return error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError");
 }
 
+function tooLarge(): ForwardFailure {
+  return {
+    ok: false,
+    status: 502,
+    code: "response_too_large",
+    message: "The research API response exceeded the worker size cap.",
+  };
+}
+
 async function readCapped(
   response: Response,
 ): Promise<{ ok: true; text: string } | { ok: false; failure: ForwardFailure }> {
@@ -157,23 +161,19 @@ async function readCapped(
   if (!reader) return { ok: true, text: "" };
   const chunks: Uint8Array[] = [];
   let total = 0;
-  while (true) {
-    const step = await reader.read();
-    if (step.done) break;
-    total += step.value.byteLength;
-    if (total > MAX_UPSTREAM_BYTES) {
-      await reader.cancel();
-      return {
-        ok: false,
-        failure: {
-          ok: false,
-          status: 502,
-          code: "response_too_large",
-          message: "The research API response exceeded the worker size cap.",
-        },
-      };
+  try {
+    while (true) {
+      const step = await reader.read();
+      if (step.done) break;
+      total += step.value.byteLength;
+      if (total > MAX_UPSTREAM_BYTES) {
+        await reader.cancel();
+        return { ok: false, failure: tooLarge() };
+      }
+      chunks.push(step.value);
     }
-    chunks.push(step.value);
+  } finally {
+    reader.releaseLock();
   }
   const merged = new Uint8Array(total);
   let offset = 0;

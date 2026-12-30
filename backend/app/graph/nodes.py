@@ -25,6 +25,7 @@ from backend.app.research.evidence import (
     finalize_ledger,
     is_auto_passage_claim,
     latest_worker_status,
+    matching_evidence,
     merge_worker_outputs,
     new_result_id,
     provisional_caveat_section,
@@ -91,19 +92,33 @@ def route_after_validate(state: ResearchState) -> str:
     return "plan"
 
 
+def _text(value: Any) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _items(value: Any) -> list:
+    return value if isinstance(value, list) else []
+
+
+def _ids(value: Any) -> list[str]:
+    return list(dict.fromkeys(item.strip() for item in _items(value) if isinstance(item, str) and item.strip()))
+
+
 def plan_node(state: ResearchState, runtime: Runtime[GraphContext]) -> dict[str, Any]:
     limits = runtime.context.limits
     events = [emit("planner.started", "plan", {})]
+    today = datetime.now(timezone.utc).date().isoformat()
     parsed, usage, error = complete_json(
         runtime.context.model_client,
         state.get("usage"),
         role="planner",
         messages=[
-            {"role": "system", "content": PLANNER_SYSTEM},
+            {"role": "system", "content": f"{PLANNER_SYSTEM}\nToday is {today} UTC."},
             {"role": "user", "content": state.get("topic") or ""},
         ],
         max_tokens=MAX_COMPLETION_TOKENS,
         max_model_calls=limits.max_model_calls,
+        events=events,
     )
     if parsed is None:
         stop = _planner_stop(error)
@@ -127,16 +142,16 @@ def plan_node(state: ResearchState, runtime: Runtime[GraphContext]) -> dict[str,
     for item in raw_items[: limits.max_subquestions]:
         if not isinstance(item, dict):
             continue
-        question = clean_query(str(item.get("question") or ""), 300)
+        question = clean_query(_text(item.get("question")), 300)
         if not question:
             continue
-        query = clean_query(str(item.get("search_query") or question))
+        query = clean_query(_text(item.get("search_query")) or question)
         subquestions.append(
             SubQuestion(
                 subquestion_id=f"sq{len(subquestions) + 1}",
                 question=question,
                 search_query=query or question,
-                expected_evidence=clean_query(str(item.get("expected_evidence") or ""), 240),
+                expected_evidence=clean_query(_text(item.get("expected_evidence")), 240),
             ).model_dump()
         )
     if not subquestions:
@@ -175,12 +190,17 @@ def schedule_node(state: ResearchState, runtime: Runtime[GraphContext]) -> dict[
     slots = limits.max_sources - len(state.get("sources") or [])
     batch: list[str] = []
     budgets: dict[str, int] = {}
+    # Reserve space only if a follow-up is affordable after the planned searches.
+    if (limits.max_sources > 1 and remaining_search > len(pending)
+            and int(state.get("evidence_retry_count") or 0) < limits.max_evidence_retries):
+        slots = max(0, slots - 1)
     left_slots = slots
     left_search = remaining_search
     for item in pending:
         if len(batch) >= limits.max_parallel_workers or left_search <= 0 or left_slots <= 0:
             break
-        take = min(limits.max_fetches_per_worker, left_slots)
+        later = min(len(pending) - len(batch), left_search) - 1
+        take = min(limits.max_fetches_per_worker, max(1, left_slots - later))
         batch.append(str(item["subquestion_id"]))
         budgets[str(item["subquestion_id"])] = take
         left_slots -= take
@@ -240,19 +260,9 @@ def route_after_schedule(state: ResearchState) -> str | list[Send]:
 def worker_node(state: ResearchState, runtime: Runtime[GraphContext]) -> dict[str, Any]:
     task = state["task"]  # type: ignore[index]
     subquestion_id = str(task["subquestion_id"])
-    result = run_worker_retrieval(
-        result_id=new_result_id(subquestion_id),
-        subquestion_id=subquestion_id,
-        question=str(task.get("question") or ""),
-        search_query=clean_query(str(task.get("search_query") or task.get("question") or "")),
-        fetch_budget=int(state.get("fetch_budget") or 0),
-        skip_urls=frozenset(state.get("known_urls") or ()),
-        retrieval=runtime.context.retrieval,
-        limits=runtime.context.limits,
-        retrieved_at=utc_now(),
-    )
     events = []
-    for source in result.sources:
+
+    def on_source(source: SourceRecord) -> None:
         events.append(
             emit(
                 "source.discovered",
@@ -269,9 +279,22 @@ def worker_node(state: ResearchState, runtime: Runtime[GraphContext]) -> dict[st
             emit(
                 "source.extracted",
                 "worker",
-                {"source_id": source.source_id, "content_hash": source.content_hash[:16]},
+                {"subquestion_id": subquestion_id, "source_id": source.source_id, "content_hash": source.content_hash[:16]},
             )
         )
+
+    result = run_worker_retrieval(
+        result_id=new_result_id(subquestion_id),
+        subquestion_id=subquestion_id,
+        question=str(task.get("question") or ""),
+        search_query=clean_query(str(task.get("search_query") or task.get("question") or "")),
+        fetch_budget=int(state.get("fetch_budget") or 0),
+        skip_urls=frozenset(state.get("known_urls") or ()),
+        retrieval=runtime.context.retrieval,
+        limits=runtime.context.limits,
+        retrieved_at=utc_now(),
+        on_source=on_source,
+    )
     if result.status == "failed":
         events.append(emit("worker.failed", "worker", {"subquestion_id": subquestion_id, "error": result.error}))
     else:
@@ -326,8 +349,8 @@ def _usable_claims(raw_claims: list, known: set[str]) -> list[Claim]:
     for item in raw_claims:
         if not isinstance(item, dict):
             continue
-        text = " ".join(str(item.get("text") or "").split())[:500]
-        evidence_ids = [str(eid) for eid in item.get("evidence_ids") or [] if str(eid) in known]
+        text = " ".join(_text(item.get("text")).split())[:500]
+        evidence_ids = [eid for eid in _ids(item.get("evidence_ids")) if eid in known]
         if not text or not evidence_ids:
             continue
         proposals.append(
@@ -345,12 +368,15 @@ def _usable_claims(raw_claims: list, known: set[str]) -> list[Claim]:
 def extract_claims_node(state: ResearchState, runtime: Runtime[GraphContext]) -> dict[str, Any]:
     limits = runtime.context.limits
     passages = [Passage.model_validate(item) for item in state.get("passages") or []]
-    events = [emit("evidence.extracted", "extract_claims", {"count": len(passages)})]
+    events = [emit("extract.started", "extract_claims"), emit("evidence.extracted", "extract_claims", {"count": len(passages)})]
     if not passages:
         return {"claims": [], "contradictions": [], "events": events}
-    known = {passage.evidence_id for passage in passages}
+    selected = select_prompt_passages(passages)
+    known = {passage.evidence_id for passage in selected}
     listing = [f"Research question: {state.get('topic') or ''}", "Evidence IDs you may cite:"]
-    for passage in select_prompt_passages(passages):
+    questions = {q["subquestion_id"]: q["question"] for q in state.get("subquestions") or []}
+    for passage in selected:
+        listing.append(f"Question: {questions.get(passage.subquestion_id, '')}")
         listing.append(f"ID={passage.evidence_id} URL={passage.url}")
         listing.append(untrusted_block(passage.quote))
     messages = [
@@ -370,27 +396,24 @@ def extract_claims_node(state: ResearchState, runtime: Runtime[GraphContext]) ->
             messages=messages,
             max_tokens=MAX_COMPLETION_TOKENS,
             max_model_calls=limits.max_model_calls,
+            events=events,
         )
         if error:
             warnings.append(f"claim extraction failed:{error}")
             break
-        raw_claims = (parsed or {}).get("claims") or []
+        raw_claims = _items((parsed or {}).get("claims"))
         proposals = _usable_claims(raw_claims, known)
         if proposals:
             break
+    events.append(emit("extract.completed", "extract_claims", {
+        "proposed": len(raw_claims), "kept": len(proposals), "passages": len(selected),
+    }))
     if not proposals and passages:
-        # Lazy import: evidence ↔ graph package init would otherwise cycle at module load.
-        from backend.app.research.evidence import claims_from_passages
-
-        # LLM returned nothing usable — still seed the ledger from stored passages
-        # so the writer and provisional answer have real excerpt text.
-        proposals = claims_from_passages(passages)
-        if proposals:
-            # Counts tell a live failure apart: model returned nothing vs. claims with unknown evidence ids.
-            warnings.append(
-                f"claim extraction empty:proposed={len(raw_claims)} kept=0:seeded deterministic passage claims"
-            )
+        code = "extraction_failed" if error or raw_claims else "extraction_empty"
+        events.append(emit("warning", "extract_claims", {"code": code}))
+        warnings.append(f"{code}:proposed={len(raw_claims)} kept=0")
     return {
+        "extraction_failed": not proposals and bool(error or raw_claims),
         "claims": [claim.model_dump() for claim in proposals],
         "contradictions": [],
         "usage": usage,
@@ -405,6 +428,7 @@ def verify_node(state: ResearchState, runtime: Runtime[GraphContext]) -> dict[st
     passages = [Passage.model_validate(item) for item in state.get("passages") or []]
     if not claims:
         return {"events": [emit("claim.verified", "verify", {"count": 0})]}
+    events = [emit("verify.started", "verify")]
     listing = ["Claims and the only passages you may use:"]
     for claim in claims:
         listing.append(f"CLAIM {claim.claim_id}: {claim.text}")
@@ -432,20 +456,32 @@ def verify_node(state: ResearchState, runtime: Runtime[GraphContext]) -> dict[st
             ],
             max_tokens=MAX_COMPLETION_TOKENS,
             max_model_calls=limits.max_model_calls,
+            events=events,
         )
-    decisions = {}
-    if parsed:
-        for row in parsed.get("results") or []:
-            if isinstance(row, dict) and row.get("claim_id"):
-                decisions[str(row["claim_id"])] = row
+    decisions: dict[str, dict | None] = {}
+    for row in _items((parsed or {}).get("results")):
+        if not isinstance(row, dict) or not (claim_id := _text(row.get("claim_id"))):
+            continue
+        if claim_id in decisions or _text(row.get("status")) not in {"supported", "contradictory", "insufficient"}:
+            # A duplicate verdict is ambiguous, even if the last row looks valid.
+            decisions[claim_id] = None
+        else:
+            decisions[claim_id] = row
+    rejected = False
     updated: list[Claim] = []
     for claim in claims:
         row = decisions.get(claim.claim_id)
         if row:
-            status = row.get("status")
-            if status not in {"supported", "contradictory", "insufficient"}:
-                status = "insufficient"
-            reason = str(row.get("verification_reason") or "Verifier returned no rationale.")[:500]
+            status = _text(row.get("status"))
+            reason = (_text(row.get("verification_reason")) or "Verifier returned no rationale.")[:500]
+            if status in {"supported", "contradictory"}:
+                matches = matching_evidence(claim, status, _text(row.get("supporting_quote")), by_passage)
+                if matches:
+                    claim = claim.model_copy(update={"evidence_ids": matches})
+                else:
+                    status = "insufficient"
+                    reason = "The verifier did not provide a matching quote for this verdict."
+                    rejected = True
             claim = claim.model_copy(update={"status": status, "verification_reason": reason})
         else:
             claim = claim.model_copy(
@@ -457,15 +493,22 @@ def verify_node(state: ResearchState, runtime: Runtime[GraphContext]) -> dict[st
         updated.append(claim)
     updated, notes = enforce_claim_assessments(updated, passages)
     contradictions = contradictions_for(updated)
-    events = []
     for claim in updated:
         event_type = "claim.conflicted" if claim.status == "contradictory" else "claim.verified"
         events.append(emit(event_type, "verify", {"claim_id": claim.claim_id, "status": claim.status}))
     warnings = list(state.get("warnings") or [])
+    if rejected or notes:
+        events.append(emit("warning", "verify", {"code": "grounding_rejected"}))
+    unavailable = bool(error) or any(
+        not decisions.get(c.claim_id) and not is_auto_passage_claim(c) for c in claims
+    )
+    if unavailable:
+        events.append(emit("warning", "verify", {"code": "verifier_unavailable"}))
     if error:
         warnings.append(f"verifier failed:{error}")
     warnings.extend(notes)
     return {
+        "verifier_unavailable": unavailable,
         "claims": [claim.model_dump() for claim in updated],
         "contradictions": [item.model_dump() for item in contradictions],
         "usage": usage,
@@ -477,6 +520,8 @@ def verify_node(state: ResearchState, runtime: Runtime[GraphContext]) -> dict[st
 def evidence_gate_node(state: ResearchState, runtime: Runtime[GraphContext]) -> dict[str, Any]:
     limits = runtime.context.limits
     claims = list(state.get("claims") or [])
+    if state.get("extraction_failed") or state.get("verifier_unavailable"):
+        return {"needs_followup": False, "terminal_failure": False}
     if any(claim.get("status") == "supported" for claim in claims):
         return {"needs_followup": False, "terminal_failure": False}
     retry = int(state.get("evidence_retry_count") or 0)
@@ -490,12 +535,20 @@ def evidence_gate_node(state: ResearchState, runtime: Runtime[GraphContext]) -> 
         and not any(item.get("kind") == "followup" for item in state.get("subquestions") or [])
     )
     if can_retry:
-        seed = next(iter(state.get("subquestions") or []), None)
-        question = str((seed or {}).get("question") or state.get("topic") or "")
+        # Only reuse planned search terms. Neither page text nor a generated
+        # verification reason should become an instruction sent to search.
+        cited = {eid for claim in claims for eid in claim.get("evidence_ids", [])}
+        gaps = {p["subquestion_id"] for p in state.get("passages", []) if p["evidence_id"] in cited}
+        planned = list(state.get("subquestions") or [])
+        seed = next((q for q in planned if q.get("subquestion_id") in gaps), None)
+        seed = seed or next((q for q in planned if q.get("worker_status") != "ok"), None)
+        seed = seed or next(iter(planned), {})
+        question = str(seed.get("question") or state.get("topic") or "")
+        qualifier = "independent comparison" if state.get("contradictions") else "primary source data"
         follow = SubQuestion(
             subquestion_id="sq_followup",
             question=question,
-            search_query=clean_query(f"{question} additional independent source"),
+            search_query=clean_query(f"{question[:165]} {qualifier}"),
             expected_evidence="an independent source for the same question",
             status="pending",
             kind="followup",
@@ -533,6 +586,12 @@ def route_after_gate(state: ResearchState) -> str:
     return "write"
 
 
+def _assessment_unavailable(state: ResearchState, claims: list[Claim]) -> bool:
+    return bool(state.get("extraction_failed") or state.get("verifier_unavailable")) and not any(
+        claim.status in {"supported", "contradictory"} for claim in claims
+    )
+
+
 def write_node(state: ResearchState, runtime: Runtime[GraphContext]) -> dict[str, Any]:
     limits = runtime.context.limits
     claims = [Claim.model_validate(item) for item in state.get("claims") or []]
@@ -540,6 +599,9 @@ def write_node(state: ResearchState, runtime: Runtime[GraphContext]) -> dict[str
     events = [emit("writer.started", "write", {"revision_count": state.get("revision_count") or 0})]
     feedback = (state.get("review_feedback") or "").strip()
     topic = (state.get("topic") or "Research")[:180]
+    if _assessment_unavailable(state, claims):
+        # An unavailable model says nothing about the strength of retrieved evidence.
+        return {"report_draft": ReportDraft(title=topic).model_dump(), "events": events}
     lines = [f"Research topic: {topic}", "Verified claims:"]
     if not claims:
         lines.append("No claims were assessed.")
@@ -566,10 +628,13 @@ def write_node(state: ResearchState, runtime: Runtime[GraphContext]) -> dict[str
         ],
         max_tokens=MAX_COMPLETION_TOKENS,
         max_model_calls=limits.max_model_calls,
+        events=events,
     )
     warnings = list(state.get("warnings") or [])
-    if parsed is None:
-        warnings.append(f"writer fallback:{error or 'invalid_output'}")
+    if parsed is None or not _items(parsed.get("sections")) or not (claims or passages):
+        reason = "no_evidence" if not (claims or passages) else "invalid_output"
+        events.append(emit("warning", "write", {"code": "writer_fallback"}))
+        warnings.append(f"writer fallback:{error or reason}")
         # Only seed an unverified provisional when unsupported claims exist (or none).
         # Never label an all-supported ledger as "unverified working claims".
         seeded = provisional_caveat_section(topic, claims, passages)
@@ -596,6 +661,12 @@ def citation_node(state: ResearchState, runtime: Runtime[GraphContext]) -> dict[
     draft = state.get("report_draft") or {"title": topic, "sections": []}
     report = ReportDraft.model_validate(draft)
     claims, report, meta = finalize_ledger(claims, passages, sources, report, topic=topic)
+    if _assessment_unavailable(state, claims):
+        stage = "Claim extraction" if state.get("extraction_failed") else "Claim verification"
+        report = ReportDraft(title=topic, sections=[ReportSection(
+            section_id="sec_incomplete", heading=f"{stage} unavailable", kind="gap",
+            body="The model did not return a usable assessment. You can still review the saved sources and excerpts.",
+        )])
     ok = bool(meta.get("ok"))
     event_type = "writer.completed" if ok else "warning"
     return {
@@ -752,21 +823,21 @@ _SECTION_KINDS: dict[str, Literal["finding", "conflict", "gap", "caveat"]] = {
 
 def _report_from_payload(payload: dict[str, Any], fallback_title: str) -> ReportDraft:
     sections: list[ReportSection] = []
-    for index, row in enumerate(payload.get("sections") or [], start=1):
+    for index, row in enumerate(_items(payload.get("sections")), start=1):
         if not isinstance(row, dict):
             continue
-        kind_raw = str(row.get("kind") or "finding").strip().lower()
+        kind_raw = _text(row.get("kind")).lower()
         sections.append(
             ReportSection(
                 section_id=f"sec{index}",
-                heading=str(row.get("heading") or "Finding")[:120],
-                body=str(row.get("body") or "")[:2000],
-                evidence_ids=[str(item) for item in row.get("evidence_ids") or []],
-                claim_ids=[str(item) for item in row.get("claim_ids") or []],
+                heading=(_text(row.get("heading")) or "Finding")[:120],
+                body=_text(row.get("body"))[:2000],
+                evidence_ids=_ids(row.get("evidence_ids")),
+                claim_ids=_ids(row.get("claim_ids")),
                 kind=_SECTION_KINDS.get(kind_raw, "finding"),
             )
         )
-    title = str(payload.get("title") or fallback_title)[:180]
+    title = (_text(payload.get("title")) or fallback_title)[:180]
     return ReportDraft(title=title, sections=sections)
 
 

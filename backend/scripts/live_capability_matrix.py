@@ -41,21 +41,19 @@ def _error_class(exc: BaseException) -> str:
 
 
 def _tool_call_present(raw: object) -> bool:
-    message = getattr(raw, "choices", None)
-    if message:
-        try:
-            msg = message[0].message
-            tool_calls = getattr(msg, "tool_calls", None)
-            if tool_calls:
-                return True
-        except (IndexError, AttributeError):
-            pass
-    if isinstance(raw, dict):
-        choices = raw.get("choices") or []
-        if choices:
-            msg = choices[0].get("message") or {}
-            if msg.get("tool_calls"):
-                return True
+    def field(value, key):
+        return value.get(key) if isinstance(value, dict) else getattr(value, key, None)
+
+    choices = field(raw, "choices") or []
+    if not choices:
+        return False
+    for call in field(field(choices[0], "message"), "tool_calls") or []:
+        fn = field(call, "function")
+        if field(fn, "name") == "record_ping":
+            args = field(fn, "arguments")
+            if isinstance(args, str):
+                args = json.loads(args)
+            return isinstance(args, dict) and args.get("ok") is True
     return False
 
 
@@ -75,6 +73,7 @@ def _run_capability(
                 ],
                 max_tokens=128,
                 temperature=0,
+                primary_only=True,
             )
             return ("pass" if response.content else "fail", "")
 
@@ -93,6 +92,7 @@ def _run_capability(
                 ],
                 max_tokens=128,
                 temperature=0,
+                primary_only=True,
             )
             text = (response.content or "").strip()
             if text.startswith("```"):
@@ -117,12 +117,10 @@ def _run_capability(
                 tools=_PING_TOOL,
                 max_tokens=128,
                 temperature=0,
+                primary_only=True,
             )
             if _tool_call_present(response.raw):
                 return ("pass", "")
-            # Some free models answer in text instead of tool_calls.
-            if response.content and "record_ping" in response.content:
-                return ("pass", "text_tool_mention")
             return ("fail", "no_tool_call")
 
         return ("fail", "unknown_capability")
@@ -139,7 +137,7 @@ def main() -> int:
         create_router,
     )
 
-    settings = Settings()
+    settings = Settings(META_LAST_RESORT_ENABLED=False)
     print("matrix live_capability_matrix")
     print(f"use_mock_provider_flag {str(settings.use_mock_provider).lower()}")
     print(f"key_present groq {str(bool(settings.groq_api_key)).lower()}")

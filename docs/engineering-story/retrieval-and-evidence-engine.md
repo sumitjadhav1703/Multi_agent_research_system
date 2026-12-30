@@ -1,5 +1,11 @@
 # Retrieval and evidence engine
 
+## Regression checks for retrieval changes
+
+Check canonical URLs and content hashes before counting retained sources. Two workers may encounter the same URL. Preserve shared fetch coordination and leave space for the bounded follow-up. Inspect chosen passages from each source before widening a prompt.
+
+Run `test_retrieval`, `test_reliability` and `test_citations`, then the [scripted graph cases](../review-followup.md). Check wrong units, quantities, negation, unrelated facts and invented quotes. Preserve empty extraction as a visible gap. Never promote a snippet into a supported claim solely to fill a report.
+
 **Code:** `backend/app/research/retrieval.py`, `backend/app/research/evidence.py`, `backend/app/research/fetch.py`, `backend/app/security/egress_fetch.py`  
 **Tests:** `backend/tests/test_retrieval.py`, `test_citations.py`  
 **Limits:** `GraphLimits` in `backend/app/graph/limits.py`

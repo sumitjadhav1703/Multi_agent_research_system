@@ -1799,7 +1799,12 @@ th {
   }
 
   body,
-  .report-body {
+  .shell,
+  .answer-panel,
+  .report-body,
+  .report-body h1,
+  .report-body h2,
+  .report-body h3 {
     background: white;
     color: black;
   }

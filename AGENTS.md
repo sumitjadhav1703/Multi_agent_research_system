@@ -31,7 +31,7 @@ Owner context: this is a resume and portfolio project on free-tier hosting. Hone
 2. **Free models first.**
    - `ALLOW_PAID_MODELS` stays `false`, and every role model must be in `FREE_MODEL_ALLOWLIST`.
    - Role primaries and fallbacks are free models. Don't add a paid model to them.
-   - The only paid model is the owner-approved Meta Muse last resort (`META_LAST_RESORT_ENABLED=true` in production). It runs only after a role's free primary and fallback both fail.
+   - The only paid model is the owner-approved Meta Muse last resort (`META_LAST_RESORT_ENABLED=true` in production). Both free deployments must fail transiently and the run must have remaining budget. Local live mode cannot use it.
 3. **One worker.**
    - `WEB_CONCURRENCY` must be `1`, because each Uvicorn worker starts its own queue consumer.
    - `infra/docker-entrypoint.sh` refuses any other value.
@@ -60,7 +60,7 @@ Owner context: this is a resume and portfolio project on free-tier hosting. Hone
 
 Health checks:
 - `GET /api/v1/health/live` checks the process only, with no DB call.
-- `GET /api/v1/health/ready` checks the DB and returns `status`, `database`, `use_mock_provider`.
+- `GET /api/v1/health/ready` can initialize storage, migrate and start work. It checks storage and the enabled consumer. Use liveness for process checks.
 
 ---
 
@@ -74,11 +74,11 @@ Health checks:
    - `backend/app/jobs/quota.py` checks the entitlement, the global active cap and the daily cap, inserts a `queued` job, then wakes the consumer.
    - Returns `202`.
 3. **Consume.**
-   - `backend/app/jobs/consumer.py` (a thread started in the FastAPI lifespan) leases the job with `lease.py`: `FOR UPDATE SKIP LOCKED` on Postgres, an equivalent on SQLite.
+   - `backend/app/jobs/consumer.py` (a thread started on first database access) leases the job with `lease.py`: `FOR UPDATE SKIP LOCKED` on Postgres, an equivalent on SQLite.
    - It heartbeats the lease. If the lease is lost, the graph stops early.
 4. **Execute.**
    - `jobs/executor.py` builds the graph context and runs `graph/runner.py`.
-   - The runner streams graph steps and checks the wall-clock deadline and lease-loss between steps.
+   - The runner saves custom progress events during graph steps and checks the wall-clock deadline and lease-loss between steps.
 5. **Graph** (`graph/builder.py`, nodes in `graph/nodes.py`):
    `validate → plan → schedule → worker (≤2 parallel, Send) → merge → extract_claims → verify → evidence_gate → write → validate_citations → human_review → complete`, plus a `fail` node.
    - `evidence_gate` can loop back to `schedule` once for a follow-up search. This happens only when a source slot is free, and only for new URLs.
@@ -90,7 +90,7 @@ Health checks:
 7. **Stream.** `api/v1/stream.py` serves SSE:
    - It replays saved events, then sends new events and a `snapshot` when state changes.
    - Heartbeat every 15 s, streams capped at 15 min (`stream.closed` with a reconnect hint), `Last-Event-ID` resume.
-   - The stream closes on terminal runs.
+   - The stream closes on terminal runs and at review. It resumes after a review action.
 
 Statuses:
 - Active: `queued`, `running`. Paused: `review_required`.
@@ -98,7 +98,7 @@ Statuses:
 
 Event types:
 - From the graph: `run.accepted`, `planner.started`/`completed`, `worker.started`/`failed`/`completed`, `source.discovered`, `evidence.extracted`, `claim.verified`, `writer.started`, `review.*`, `usage.updated`, `warning`.
-- From jobs: `run.queued`, `run.completed`, `run.failed`, `run.cancelled`, `review.requested`.
+- From jobs: `run.queued`, `run.running`, `run.completed`, `run.failed`, `run.cancelled`, `review.requested`.
 - Grep `emit(` and `_append_event` for the exact set.
 
 Model roles (LiteLLM aliases, `providers/router_factory.py`):
@@ -126,7 +126,7 @@ Each role has a primary and a `-fallback` model. Empty content from the primary 
 | Search / fetch | `backend/app/research/retrieval.py` (Tavily), `research/fetch.py` (page scrape), `security/egress_fetch.py` (SSRF dial) |
 | Models, fallbacks, allowlist | `backend/app/providers/*`, `core/config.py`, `render.yaml` env |
 | Queue, leases, quotas, retention | `backend/app/jobs/*` |
-| DB schema | new file in `backend/migrations/` (idempotent SQL, applied at boot by `db/migrate.py`) + `backend/app/db/models.py` |
+| DB schema | new file in `backend/migrations/` (versioned SQL, applied once on first database access by `db/migrate.py`) + `backend/app/db/models.py` |
 | Logging / tracing / redaction | `backend/app/observability/*` |
 | Cost estimate | `backend/app/cost_estimate.py` (approximate list price, not an invoice) |
 | Console pages | `frontend/src/pages/*` (routes in `App.tsx`: `/`, `/runs/:id`, `/runs/:id/report`, `/runs/:id/evidence`, `/evaluation`, `/usage`) |
@@ -143,18 +143,18 @@ When changing the API contract, update `frontend/src/api/types.ts` and the MCP f
 
 ## 6. Data model (Postgres / SQLite)
 
-Tables, from `backend/migrations/0001_identity_jobs_quota.sql` plus index changes in `0002_index_cleanup.sql`:
+Tables, from `backend/migrations/0001_identity_jobs_quota.sql` with index changes in `0002_index_cleanup.sql` and durable budgets in [0003](docs/migration-0003.md).
 
 - `guest_identities`: one row per guest. The id is a hash of the bearer token, so the raw token is never stored.
 - `demo_entitlements`: the one-use run allowance per identity, with refund tracking.
-- `quota_guard`: global active and daily counters.
+- `quota_guard`: global quota coordination. Check daily usage accounting in `jobs/quota.py` before changing retention.
 - `research_jobs`: the queue and run state: status, lease, attempts, budgets, resume action, errors.
 - `idempotency_keys`: one row per create request.
 - `job_events`: ordered event log (`sequence_id`), which SSE replays.
 - `research_sources`, `evidence_passages`, `research_claims`, `research_reports`: the evidence ledger and output.
 - `usage_ledger`: model calls, tokens, search calls and estimated cost per run.
 
-LangGraph checkpoints live in the Postgres checkpointer tables (`graph/checkpointer.py`), and the SQLite path uses an in-memory saver. Retention (`jobs/retention.py`) deletes finished runs, and reviews idle past `DATA_RETENTION_DAYS`, along with their checkpoints.
+LangGraph checkpoints live in the Postgres checkpointer tables (`graph/checkpointer.py`), and the SQLite path uses an in-memory saver. Use `postgresql://` or `postgres://` to select the durable saver. Expired completed runs and stale reviews disappear from reads. Database-backed visits trigger cleanup when due, including checkpoint removal. Active work is exempt.
 
 ---
 
@@ -168,12 +168,13 @@ pip install -r backend/requirements.txt
 (cd frontend && npm ci) && (cd mcp-server && npm ci)
 ```
 
-Run locally (offline):
+Run locally with mocked models. Browser guest registration still calls Turnstile. The offline tests inject a verifier.
 
 ```bash
 USE_MOCK_PROVIDER=true DATABASE_URL=sqlite:///./local.db QUEUE_CONSUMER_ENABLED=true \
   TURNSTILE_SECRET_KEY=1x0000000000000000000000000000000AA \
   PYTHONPATH=. uvicorn backend.app.main:app --port 8000
+# In another terminal from the repository root
 cd frontend && npm run dev   # http://127.0.0.1:5173/app/
 ```
 
@@ -196,11 +197,11 @@ Individual suites:
 ```bash
 USE_MOCK_PROVIDER=true DATABASE_URL= QUEUE_CONSUMER_ENABLED=false TURNSTILE_SECRET_KEY= \
   PYTHONPATH=. python -m unittest discover -s backend/tests
-cd frontend && npm run lint && npm run typecheck && npm test && npm run build
-cd mcp-server && npm test && npx tsc --noEmit
+(cd frontend && npm run lint && npm run typecheck && npm test && npm run build)
+(cd mcp-server && npm test && npx tsc --noEmit)
 ```
 
-Baseline counts (2026-11-10): backend 228, frontend 47, MCP 31, V1 16, evals 15. If a count drops, find out why before continuing.
+Use the [test inventory](docs/TEST_INVENTORY.md) for the reference counts and [maintenance guide](docs/MAINTENANCE.md) for focused checks. If a count drops, find out why before continuing.
 
 Live checks (they need real keys and are never run in CI): `backend/scripts/live_text_smoke.py` and `backend/scripts/live_capability_matrix.py`.
 
@@ -209,19 +210,19 @@ Live checks (they need real keys and are never run in CI): `backend/scripts/live
 ## 8. Deploy and operations
 
 - **Auto-deploys on merge to `main`:**
-  - Render (API): `render.yaml` sets `autoDeployTrigger: commit`. Migrations run at boot.
+  - Render (API): `render.yaml` sets `autoDeployTrigger: commit`. Migrations run on first database access.
   - Vercel (console): `vercel.json`.
-  - MCP Worker: `.github/workflows/deploy-mcp-worker.yml`, on changes under `mcp-server/**`. It needs the GitHub secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`.
+  - MCP Worker: `.github/workflows/deploy-mcp-worker.yml`, on changes under `mcp-server/**` or to that workflow. Manual dispatch also exists. It needs the GitHub secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`.
 - **Where secrets live:**
   - Render: `DATABASE_URL`, provider keys, `TAVILY_API_KEY`, `TURNSTILE_SECRET_KEY`, `CORS_ORIGINS`.
   - Vercel: `VITE_API_BASE`, `VITE_TURNSTILE_SITE_KEY`.
 - **Render Blueprint sync.** Services match by `name`. Confirm the dashboard service is `researchmind-api-sg` before syncing, or Render creates a duplicate.
-- **Keep-warm.** The Worker has no scheduled keep-awake ping. The GitHub `keep-api-awake.yml` is manual-only. The API starts on demand, and a cold start can take up to a minute.
-- **Neon cost.** The consumer polls every `QUEUE_POLL_SECONDS` (0.5) only while busy. When idle it waits `QUEUE_IDLE_POLL_SECONDS` (300), so Neon can scale to zero. Don't lower the idle value casually.
-- **DB outage at boot.** The API retries init in the background with 5→60 s backoff, and `/health/ready` reports 503 until it connects.
+- **Keep-warm.** The Worker has no scheduled keep-awake ping. The GitHub `keep-api-awake.yml` is manual-only. The API starts on demand, and hosted cold-start latency remains unmeasured for this revision.
+- **Neon cost.** An empty queue sleeps until signalled. Keep scheduled wakeups disabled, including cleanup. Database-backed visits trigger initialization, retry and retention. Liveness must stay database-free.
+- **DB outage.** A later database request retries initialization after backoff. Readiness reports 503 while storage is unavailable.
 - **Turnstile.** The siteverify hostname must be one of the `CORS_ORIGINS` hosts. A new console domain must be added to `CORS_ORIGINS`.
-- **Empty or no-answer live runs** usually mean a provider is down or mock mode is on. Run the capability matrix before claiming a live provider path works.
-- **After any deploy,** check `/health/ready`, load `/app`, and do one guest run in a browser.
+- **Empty or no-answer live runs** usually mean a provider is down or mock mode is on. Check mock settings and sanitized errors first. Live probes require approval and a cost check.
+- **After authorized rollout**, follow the [deployment checklist](docs/deployment-report.md). Check revision and liveness first. Confirm database effects before readiness. A guest run requires separate approval and a verified cost boundary.
 
 ---
 
@@ -230,10 +231,10 @@ Live checks (they need real keys and are never run in CI): `backend/scripts/live
 Check `docs/RISK_REGISTER.md` and `docs/BUG_INVENTORY.md` for the full list.
 
 - **R04 SSRF:** fetching is an in-process checked-IP dial with a deadline, and there is no egress proxy. It stays open.
-- **Postgres lease SQL:** it is tested only on SQLite in CI. `test_postgres_durability.py` needs a real Postgres URL.
-- **Elapsed time:** `elapsed_ms` does not carry across a review resume.
+- **Lease coverage** uses disposable PostgreSQL in CI. Production load and failover remain unmeasured.
+- **Elapsed time** persists across review. Preserve `elapsed_ms` and `active_since` through future migrations and retries.
 - **OTel:** `observability/tracing.py` touches private OpenTelemetry SDK fields. Re-test it when upgrading OTel.
-- **Readiness:** `/health/ready` doesn't detect a dead consumer thread (BI-P2-18, partial).
+- **Dependencies** have unresolved [Python advisories](docs/dependency-review.md). Recheck transitive paths before rollout.
 - **Free provider limits:** OpenRouter `:free` allows 50 requests/day without a one-time $10 credit purchase, and NVIDIA NIM (optional, not a default) failed live probes. Gemini and Mistral were dropped on 2026-11-11 after live 503s and 429s.
 
 ---
@@ -267,6 +268,7 @@ Check `docs/RISK_REGISTER.md` and `docs/BUG_INVENTORY.md` for the full list.
 
 | Doc | Use it for |
 | --- | --- |
+| [Maintenance guide](docs/MAINTENANCE.md) | Trace a change from implementation through tests and release notes |
 | `README.md` | Public overview, API table, setup |
 | `docs/engineering-story/` | Design narrative per area (pipeline, retrieval, streaming, cost, security, eval, deploy) |
 | `docs/ADR/` | Decisions (0001 architecture, 0002 provider routing, 0003 evidence graph, 0004 queue and persistence, 0006 MCP) |
@@ -274,7 +276,7 @@ Check `docs/RISK_REGISTER.md` and `docs/BUG_INVENTORY.md` for the full list.
 | `docs/TEST_INVENTORY.md` | What each test suite covers |
 | `docs/deployment-report.md` | Hosts, regions, deploy checks |
 | `docs/IMPLEMENTATION_STATUS.md` | Milestone history (append, don't rewrite history) |
-| `docs/evals/` | Eval results; `published-summary.json` is the single source of numbers |
+| `docs/evals/` | `published-summary.json` supplies historical judge scores. Keep new synthetic results separate. |
 | `docs/RESEARCHMIND_2_0_SOURCE_OF_TRUTH.md` | Original spec (historical plan, with notes where the build differs) |
 | `v1/README.md` | Frozen V1 app |
 
@@ -284,7 +286,7 @@ Check `docs/RISK_REGISTER.md` and `docs/BUG_INVENTORY.md` for the full list.
 
 - [ ] The relevant suites pass locally, and the counts are not lower than the baseline without a reason.
 - [ ] No secret in the diff. `.env` untouched.
-- [ ] Caps and the free-only rule still hold.
+- [ ] Caps, free role routes and production-only last-resort gates still hold.
 - [ ] Docs that describe the changed behavior are updated: README, this file, the risk and bug docs.
 - [ ] Changes are on a branch with a PR, and CI is green (6 jobs).
-- [ ] After merge: Render, Vercel and the Worker have deployed, `/health/ready` returns 200, `/app` loads, and one browser guest run works.
+- [ ] After approved merge, verify affected service revisions, liveness and `/app`. Record authorization and results separately for readiness and any live run.

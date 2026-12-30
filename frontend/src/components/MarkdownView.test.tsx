@@ -23,6 +23,22 @@ describe("MarkdownView", () => {
     );
   });
 
+  it("ignores malformed and unverified citation fragments", () => {
+    render(
+      <MemoryRouter>
+        <MarkdownView
+          markdown={"[bad](#cite-%FF) [unknown](#cite-cl3)"}
+          citationIds={["cl1"]}
+          allowedUrls={[]}
+          runId="run-1"
+        />
+      </MemoryRouter>,
+    );
+    expect(screen.queryByRole("link")).toBeNull();
+    expect(screen.getByText("bad")).toBeInTheDocument();
+    expect(screen.getByText("unknown")).toBeInTheDocument();
+  });
+
   it("renders markdown images only for allowlisted http(s) URLs", () => {
     const { container } = render(
       <MemoryRouter>

@@ -10,6 +10,7 @@ import http.client
 
 from bs4 import BeautifulSoup
 
+from backend.app.graph.control import remaining_timeout
 from backend.app.security.egress_fetch import EgressRedirectLimit, EgressTooLarge, fetch_public_url
 
 MAX_BODY_BYTES = 1_000_000
@@ -23,7 +24,7 @@ def scrape_url(url: str) -> str:
             url,
             max_bytes=MAX_BODY_BYTES,
             require_html=True,
-            deadline_seconds=FETCH_DEADLINE_SECONDS,
+            deadline_seconds=remaining_timeout(FETCH_DEADLINE_SECONDS),
         )
     except EgressTooLarge:
         return "This page exceeds the extraction limit. Use the search snippet instead."
@@ -34,6 +35,14 @@ def scrape_url(url: str) -> str:
     if "text/html" not in fetched.content_type.lower():
         return "This source is not an HTML page. Use the search snippet and disclose the limitation."
     soup = BeautifulSoup(fetched.body, "html.parser")
-    for tag in soup(["script", "style", "nav", "footer", "header"]):
+    for tag in soup.select(
+        "script, style, nav, footer, header, aside, noscript, form, [hidden], "
+        "[role=navigation], [role=menu], .menu, .breadcrumb, .cookie-banner"
+    ):
         tag.decompose()
-    return f"Source: {fetched.url}\n{soup.get_text(separator=' ', strip=True)[:6000]}"
+    for tag in soup.select("p, br, li, h1, h2, h3, tr"):
+        tag.insert_after("\n")
+    text = " ".join(soup.strings)
+    lines = (" ".join(line.split()) for line in text.splitlines())
+    excerpt = "\n".join(line for line in lines if line)
+    return f"Source: {fetched.url}\n{excerpt[:6000]}"

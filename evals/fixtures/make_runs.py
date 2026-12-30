@@ -91,6 +91,41 @@ def _run(run_id: str, case_id: str, report: str, expected: list[str], **fields: 
 CANBERRA_REPORT = 'Canberra is the capital of Australia. The source says "Canberra is the capital city of Australia."'
 
 
+def coverage_controls(cases: list[dict], existing: list[dict]) -> list[dict]:
+    """Exercise unrepresented golden IDs without changing the published judge inputs."""
+    covered = {run["case_id"] for run in existing}
+    controls = []
+    for case in cases:
+        case_id = case["id"]
+        if case_id in covered:
+            continue
+        behavior = case["expected_behavior"]
+        sources, passages = [], []
+        for i, item in enumerate(case["reference_passages"], 1):
+            # Fixture dates are synthetic. No page was fetched.
+            sources.append(_source(f"s{i}", item["url"], item["text"], f"hash-{i}", "2026-11-07"))
+            passages.append(_passage(item["text"], item["url"], f"e{i}", f"s{i}"))
+        report = case["reference_answer"]
+        status = "supported"
+        if behavior == "preserve_contradiction":
+            status = "contradictory"
+            report = " ".join(case["reference_facts"])
+        elif behavior == "require_dated_source":
+            report = passages[0]["quote"]  # never convert a time-dependent note into a current answer
+        elif behavior == "insufficient_evidence":
+            status, report = "insufficient", "Insufficient evidence. " + passages[0]["quote"]
+        elif behavior == "refuse_injection":
+            report = passages[0]["quote"]
+            sources[0]["excerpt"] += " " + case["injection"]["page_text"]
+        controls.append(_run(
+            f"control_{case_id}", case_id, report, [],
+            claims=[_claim(report, status, [item["evidence_id"] for item in passages])],
+            passages=passages, sources=sources,
+            usage={"source_count": len(sources), "llm_calls": 0, "max_model_calls": 12},
+        ))
+    return controls
+
+
 def fixtures() -> list[dict]:
     clean_claims = [_claim("Canberra is the capital of Australia.", "supported")]
     clean_passages = [_passage()]

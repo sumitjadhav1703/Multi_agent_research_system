@@ -42,21 +42,22 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
   if (options.token) {
     headers.set("Authorization", `Bearer ${options.token}`);
   }
-  let response: Response;
   try {
-    response = await fetch(apiUrl(path), {
+    const response = await fetch(apiUrl(path), {
       method: options.method ?? "GET",
       headers,
       body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-      signal: AbortSignal.timeout(20000),
+      signal: AbortSignal.timeout(75000),
     });
-  } catch {
+    if (!response.ok) throw await toError(response);
+    return (await response.json()) as T;
+  } catch (error) {
+    if (error instanceof ApiError) throw error;
+    if (error instanceof SyntaxError) {
+      throw new ApiError(502, "invalid_response", "The research service returned an invalid response.");
+    }
     throw new ApiError(0, "network", "The research service did not respond. It may be waking up.");
   }
-  if (!response.ok) {
-    throw await toError(response);
-  }
-  return (await response.json()) as T;
 }
 
 async function toError(response: Response): Promise<ApiError> {
@@ -70,10 +71,13 @@ async function toError(response: Response): Promise<ApiError> {
   }
 }
 
-export function getReady(): Promise<HealthReady> {
-  return fetch(apiUrl("/api/v1/health/ready"), { signal: AbortSignal.timeout(8000) })
-    .then(async (response) => (await response.json()) as HealthReady)
-    .catch(() => ({ status: "not_ready", database: "unreachable" }));
+export async function getReady(): Promise<HealthReady> {
+  const response = await fetch(apiUrl("/api/v1/health/ready"), { signal: AbortSignal.timeout(15000) });
+  const body = (await response.json()) as HealthReady;
+  if (!response.ok || body.status !== "ready") {
+    throw new ApiError(response.status, "not_ready", "The research service is waking up.");
+  }
+  return body;
 }
 
 export function createGuest(turnstileToken: string): Promise<{ guest_token: string; token_type: string }> {

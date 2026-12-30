@@ -1,9 +1,10 @@
 # ResearchMind 2.0 — Engineering Story
 
-**Last verified:** 2026-11-10 against branch `fix/audit-hardening`  
-**Authoritative product/architecture spec:** [`../RESEARCHMIND_2_0_SOURCE_OF_TRUTH.md`](../RESEARCHMIND_2_0_SOURCE_OF_TRUTH.md)  
-**Live execution status:** [`../IMPLEMENTATION_STATUS.md`](../IMPLEMENTATION_STATUS.md)  
-**Measured hosts:** [`../deployment-report.md`](../deployment-report.md)
+Start with the [maintenance guide](../MAINTENANCE.md) for change procedures. These chapters describe reliability changes in `d771f10` and PostgreSQL coverage in `d68c4f3`. The [offline verification record](../review-followup.md) covers this code. Hosted URLs, provider probes and plan limits describe earlier observations. Verify the deployed revision before citing them for a release.
+
+**Original design:** [`../RESEARCHMIND_2_0_SOURCE_OF_TRUTH.md`](../RESEARCHMIND_2_0_SOURCE_OF_TRUTH.md)\
+**Implementation history:** [`../IMPLEMENTATION_STATUS.md`](../IMPLEMENTATION_STATUS.md)\
+**Earlier deployment:** [`../deployment-report.md`](../deployment-report.md)
 
 This folder is the portfolio engineering narrative for ResearchMind. It explains what V1 was, what bottlenecks the code actually had, why V2 was designed the way it was, what is implemented versus planned, and which metrics remain unmeasured.
 
@@ -28,14 +29,14 @@ This folder is the portfolio engineering narrative for ResearchMind. It explains
 
 ResearchMind turns a research question into an evidence-linked draft. The original product (V1) was a Streamlit workspace with a sequential Search → Reader → Writer → Critic pipeline on Groq + Tavily. ResearchMind 2.0 keeps that V1 tree (now under `v1/`, not deployed) as a frozen baseline (`v1-baseline`) and adds a deployable FastAPI + LangGraph + Neon + React + Cloudflare MCP stack beside it.
 
-**Engineering objective (not “connect agents”):** demonstrate measurable improvements in research quality, retrieval performance, reliability, execution time, resource use, and inference cost — under a student-demo budget with free-only model routing and no silent paid fallback.
+**Engineering objective (not “connect agents”):** demonstrate measurable improvements in research quality, retrieval performance, reliability, execution time, resource use, and inference cost — under a student-demo budget with free primary and fallback routes and one restricted paid exception.
 
 ### Live public URLs (Singapore)
 
 | Surface | URL | Status |
 |---|---|---|
-| Research Console | https://researchmind-console.vercel.app | Documented live HTML shell |
-| API | https://researchmind-api-sg.onrender.com | Documented live health/ready |
+| Research Console | https://researchmind-console.vercel.app | Previously served the HTML shell. Release revision unverified. |
+| API | https://researchmind-api-sg.onrender.com | Previously responded to readiness. Release revision unverified. |
 | MCP Worker | https://researchmind-mcp.jadhavsumit534.workers.dev | Documented deployed forwarder |
 | Neon | `aws-ap-southeast-1` project `lively-star-88380432` | Wired as API `DATABASE_URL` |
 
@@ -113,11 +114,11 @@ flowchart LR
 | Component | Status |
 |---|---|
 | FastAPI + health/CORS | IMPLEMENTED · VERIFIED |
-| LiteLLM SDK Router free-only | IMPLEMENTED · VERIFIED (mock); live partial |
+| LiteLLM SDK Router, free routes first | IMPLEMENTED · VERIFIED (mock); live partial |
 | LangGraph evidence graph | IMPLEMENTED · VERIFIED |
-| Postgres jobs/quotas/events/checkpoints | IMPLEMENTED · VERIFIED (local Postgres; Neon live wired) |
+| Postgres jobs/quotas/events/checkpoints | IMPLEMENTED · VERIFIED (local Postgres, see the migration guide for production checks) |
 | SSE replay + React console | IMPLEMENTED · VERIFIED (unit) |
-| Thin MCP Worker | IMPLEMENTED · VERIFIED · deployed |
+| Thin MCP Worker | IMPLEMENTED · VERIFIED offline |
 | DeepEval scored comparison | PARTIALLY (harness + fixture-only judge run; V1/V2 comparison NOT MEASURED) |
 | OpenTelemetry collector path | PARTIALLY (code + redaction; export default off) |
 | PDF parsing / pgvector / WebSockets / MCP OAuth | DEFERRED / PLANNED |
@@ -143,7 +144,7 @@ flowchart TD
   Cit --> HR{human review interrupt}
   HR -->|approve| Done[complete]
   HR -->|revise ×1| Write
-  HR -->|reject| Fail[fail]
+  HR -->|reject| Rejected[rejected]
 ```
 
 Ceilings live in `backend/app/graph/limits.py` (`GraphLimits`): ≤3 subquestions, ≤2 workers, ≤6 sources, ≤4 searches, 1 evidence retry, 1 revision, PDF off.
@@ -171,7 +172,7 @@ flowchart TB
 | Decision | Why | Doc |
 |---|---|---|
 | LiteLLM **SDK Router inside FastAPI**, not Proxy | Avoid second process/RAM on Render Free | [`architecture-and-decisions.md`](architecture-and-decisions.md), ADR 0002 |
-| Free-only allowlist; fail closed on paid | Student budget; no silent top-up | [`provider-routing-and-failover.md`](provider-routing-and-failover.md) |
+| Free role aliases with one gated Meta exception | Student budget; no silent top-up | [`provider-routing-and-failover.md`](provider-routing-and-failover.md) |
 | LangGraph `Send` ≤2 workers | Bounded parallelism without thrashing free quotas | [`research-pipeline-and-agent-architecture.md`](research-pipeline-and-agent-architecture.md) |
 | Neon + in-process queue consumer | Durable jobs without paid Redis/worker | [`deployment-and-infrastructure.md`](deployment-and-infrastructure.md), ADR 0004 |
 | SSE + REST, not WebSockets | Replayable progress; one-way updates enough | [`streaming-and-parallel-execution.md`](streaming-and-parallel-execution.md) |
@@ -184,7 +185,7 @@ flowchart TB
 ## 6. Optimization experiments and evaluation
 
 Experiment register: [`optimization-and-experiments.md`](optimization-and-experiments.md).  
-Most experiments remain **PLANNED** or **NOT MEASURED**. Deterministic eval fixtures pass (`dataset=32`, `runs=20`, `fixture_mismatches=0`). A 2026-11-09 offline judge run scored the 20 fixtures only (Meta Muse; faithfulness 0.925); V1 versus V2 scores are **NOT MEASURED** ([`../evals/RESULTS.md`](../evals/RESULTS.md)).
+Most experiments remain **PLANNED** or **NOT MEASURED**. The default deterministic check exercises 45 synthetic fixtures covering all 32 cases. The historical 20 fixtures span seven distinct cases. A 2026-11-09 offline judge run scored the 20 fixtures only (Meta Muse; faithfulness 0.925); V1 versus V2 scores are **NOT MEASURED** ([`../evals/RESULTS.md`](../evals/RESULTS.md)).
 
 ---
 
@@ -194,15 +195,17 @@ Profile A (approved): one Render Free Docker web service (`WEB_CONCURRENCY=1`), 
 
 ---
 
-## 8. Current development status (summary)
+## 8. Verification at `d68c4f3`
+
+The four suites below passed 368 tests. The evaluator separately passed 25 tests with one optional skip. All 45 synthetic fixtures matched. See [benchmarking](benchmarking-and-performance.md) for context and [migration 0003](../migration-0003.md) for recovery steps.
 
 | Area | Status |
 |---|---|
 | V1 baseline frozen | VERIFIED offline (16 tests) |
-| V2 backend | IMPLEMENTED · VERIFIED offline (224 backend tests) |
-| React console | IMPLEMENTED · VERIFIED (47 unit tests + build) |
-| MCP Worker | IMPLEMENTED · VERIFIED (31 tests) · deployed |
-| Singapore public stack | Documented live |
+| V2 backend | IMPLEMENTED · VERIFIED offline (257 backend tests including disposable PostgreSQL) |
+| React console | IMPLEMENTED · VERIFIED (59 unit tests + build) |
+| MCP Worker | IMPLEMENTED · VERIFIED (36 tests + dry run) |
+| Singapore public stack | Previous deployment documented, release revision unverified |
 | End-to-end live research quality scores (V1 or V2) | NOT MEASURED |
 | Cold-start / RSS / cost USD | NOT MEASURED |
 | SSRF fully closed | NOT IMPLEMENTED (residual) |
@@ -240,4 +243,4 @@ Related ADRs: [`../ADR/`](../ADR/). Risk register: [`../RISK_REGISTER.md`](../RI
 Anyone reviewing ResearchMind should leave knowing:
 
 - V1 was a working sequential Streamlit research demo with real SSRF-aware fetch and resume UX.
-- V2 was engineered for durable jobs, free-only multi-provider routing, evidence-linked reports, SSE visibility, guest abuse controls, and a public Singapore deploy — **without** claiming production SLA, closed SSRF, or unmeasured quality wins.
+- V2 was engineered for durable jobs, free-first multi-provider routing, evidence-linked reports, SSE visibility, guest abuse controls, and a public Singapore deploy — **without** claiming production SLA, closed SSRF, or unmeasured quality wins.

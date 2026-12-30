@@ -7,27 +7,27 @@ os.environ["DATABASE_URL"] = ""
 os.environ["QUEUE_CONSUMER_ENABLED"] = "false"
 os.environ["TURNSTILE_SECRET_KEY"] = ""
 
-import inspect
+from unittest.mock import patch
 import unittest
 
 from fastapi.testclient import TestClient
 
 from backend.app.core.config import clear_settings_cache
-from backend.app.main import create_app, lifespan
+from backend.app.main import create_app
 
 
 class StartupHangGuardTests(unittest.TestCase):
     def tearDown(self) -> None:
         clear_settings_cache()
 
-    def test_lifespan_defers_database_before_yield(self) -> None:
-        source = inspect.getsource(lifespan)
-        self.assertNotIn("run_retention_pass", source)
-        self.assertIn("create_task", source)
-        self.assertIn("_init_database", source)
-        self.assertLess(source.index("create_task"), source.index("\n    yield"))
-        self.assertIn("asyncio.to_thread(apply_migrations", source)
-        self.assertIn("asyncio.to_thread(_recover_leases", source)
+    def test_liveness_and_docs_never_connect_to_database(self) -> None:
+        with patch.dict(os.environ, {"DATABASE_URL": "sqlite:///:memory:"}), patch(
+            "backend.app.main.make_engine"
+        ) as connect:
+            with TestClient(create_app()) as client:
+                for path in ("/", "/docs", "/api/v1/health/live", "/openapi.json"):
+                    self.assertEqual(client.get(path).status_code, 200)
+                connect.assert_not_called()
 
     def test_root_and_docs_accept_get_and_head(self) -> None:
         clear_settings_cache()

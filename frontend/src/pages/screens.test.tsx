@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -7,9 +7,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ResearchRun, UsageSnapshot } from "../api/types";
 import { GUEST_TOKEN_KEY } from "../auth/token";
 import { AppRoutes } from "../App";
+// Load chart dependencies during test collection so the assertion waits only for React.
+import "./EvaluationPage";
 import { TokenProvider } from "../auth/token";
 
-const sseCalls: { url: string; headers?: Record<string, string> }[] = [];
+const sseCalls: { url: string; headers?: Record<string, string>; signal?: AbortSignal }[] = [];
 
 const SNAPSHOT = {
   run_id: "run-1",
@@ -67,7 +69,7 @@ vi.mock("@microsoft/fetch-event-source", () => ({
     },
   ) =>
     new Promise<void>((resolve) => {
-      sseCalls.push({ url, headers: options.headers });
+      sseCalls.push({ url, headers: options.headers, signal: options.signal });
       options.signal?.addEventListener("abort", () => resolve(), { once: true });
       if (String(url).includes("reconnect-me")) {
         options.onerror?.(new Error("drop"));
@@ -76,7 +78,11 @@ vi.mock("@microsoft/fetch-event-source", () => ({
       void options
         .onopen?.(new Response(null, { status: 200, headers: { "content-type": "text/event-stream" } }))
         .then(() => {
-          options.onmessage?.({ event: "snapshot", data: JSON.stringify(SNAPSHOT) });
+          options.onmessage?.({ event: "snapshot", data: JSON.stringify(snapshot) });
+          if (world.run.status === "review_required") {
+            options.onmessage?.({ event: "stream.closed", data: JSON.stringify({ status: world.run.status }) });
+            resolve();
+          }
         });
     }),
 }));
@@ -135,7 +141,10 @@ function renderAt(path: string) {
   return render(<AppRoutes />, { wrapper: Wrap });
 }
 
+let snapshot = SNAPSHOT;
+
 beforeEach(() => {
+  snapshot = SNAPSHOT;
   sseCalls.length = 0;
   sessionStorage.clear();
   sessionStorage.removeItem("researchmind.dismissedNotices");
@@ -161,6 +170,7 @@ beforeEach(() => {
       if (!headers.get("Authorization")?.startsWith("Bearer ")) return json({ code: "unauthorized", message: "Guest token is missing or invalid." }, 401);
       return json({ ...world.run, status: "queued", run_id: "run-1", reused: false }, 202);
     }
+    if (url.endsWith("/approve")) world.run.status = "queued";
     if (url.includes("/research-runs/")) return json(world.run);
     return json({ code: "not_found", message: "missing" }, 404);
   }));
@@ -171,6 +181,83 @@ describe("research console screens", () => {
     renderAt("/");
     expect(await screen.findByRole("heading", { name: "Enter demo" })).toBeInTheDocument();
     expect(screen.getByRole("textbox", { name: "Verification token" })).toBeInTheDocument();
+  });
+
+  it("does not poll while waiting for review and resumes on approval", async () => {
+    sessionStorage.setItem(GUEST_TOKEN_KEY, "g".repeat(24));
+    world.run.status = "review_required";
+    vi.useFakeTimers();
+    const view = renderAt("/runs/run-1/report");
+    try {
+      await act(() => vi.advanceTimersByTimeAsync(100));
+      await act(() => vi.advanceTimersByTimeAsync(100));
+      expect(sseCalls).toHaveLength(1);
+      expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled();
+      const requests = vi.mocked(fetch).mock.calls.length;
+      await act(() => vi.advanceTimersByTimeAsync(120000));
+      expect(vi.mocked(fetch).mock.calls).toHaveLength(requests);
+      expect(sseCalls).toHaveLength(1);
+      await act(async () => screen.getByRole("button", { name: "Approve" }).click());
+      await act(() => vi.advanceTimersByTimeAsync(100));
+      expect(sseCalls).toHaveLength(2);
+      expect(sseCalls[1].headers?.["last-event-id"]).toBe("4");
+    } finally {
+      view.unmount();
+      vi.useRealTimers();
+    }
+  });
+
+  it("avoids parallel status polling while the active stream is healthy", async () => {
+    sessionStorage.setItem(GUEST_TOKEN_KEY, "g".repeat(24));
+    world.run.status = "running";
+    vi.useFakeTimers();
+    const view = renderAt("/runs/run-1");
+    try {
+      await act(() => vi.advanceTimersByTimeAsync(100));
+      await act(() => vi.advanceTimersByTimeAsync(100));
+      expect(sseCalls).toHaveLength(1);
+      const requests = vi.mocked(fetch).mock.calls.length;
+      await act(() => vi.advanceTimersByTimeAsync(60000));
+      expect(vi.mocked(fetch).mock.calls).toHaveLength(requests);
+    } finally {
+      view.unmount();
+      vi.useRealTimers();
+    }
+  });
+
+  it("pauses the stream when hidden and resumes from its cursor", async () => {
+    sessionStorage.setItem(GUEST_TOKEN_KEY, "g".repeat(24));
+    world.run.status = "running";
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+    try {
+      renderAt("/runs/run-1");
+      await waitFor(() => expect(sseCalls).toHaveLength(1));
+      hidden.mockReturnValue(true);
+      act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+      expect(sseCalls[0].signal?.aborted).toBe(true);
+      hidden.mockReturnValue(false);
+      act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+      await waitFor(() => expect(sseCalls).toHaveLength(2));
+      expect(sseCalls[1].headers?.["last-event-id"]).toBe("4");
+    } finally {
+      hidden.mockRestore();
+    }
+  });
+
+  it("opens the passage linked to a claim and respects source filters", async () => {
+    sessionStorage.setItem(GUEST_TOKEN_KEY, "g".repeat(24));
+    snapshot = {
+      ...SNAPSHOT,
+      sources: [...SNAPSHOT.sources, { ...SNAPSHOT.sources[0], source_id: "src_b", title: "Other", domain: "second.test" }],
+      passages: [...SNAPSHOT.passages, { ...SNAPSHOT.passages[0], evidence_id: "ev_b", source_id: "src_b", quote: "Second quote" }],
+      claims: [...SNAPSHOT.claims, { ...SNAPSHOT.claims[0], claim_id: "cl2", text: "Claim two", evidence_ids: ["ev_b"] }],
+    };
+    renderAt("/runs/run-1/evidence?claim=cl2");
+    expect((await screen.findByText("Second quote")).closest("article")).toHaveClass("highlight");
+    expect(screen.getByRole("button", { name: /Claim two/ })).toHaveAttribute("aria-pressed", "true");
+    await userEvent.selectOptions(screen.getByLabelText("Domain"), "example.test");
+    expect(screen.queryByText("Second quote")).toBeNull();
+    expect(screen.getByText("Quoted sentence.")).toBeInTheDocument();
   });
 
   it("blocks a second start and offers the saved run", async () => {

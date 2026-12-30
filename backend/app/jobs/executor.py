@@ -4,20 +4,25 @@ from __future__ import annotations
 import json
 import threading
 import time
-from contextvars import ContextVar
 from collections.abc import Callable
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
 
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from backend.app.core.config import Settings
-from backend.app.db.models import ResearchJob
+from backend.app.db.models import JobEvent, ResearchJob
 from backend.app.graph.limits import GraphLimits
-from backend.app.graph.runner import ResearchGraphRunner, RunNotPaused
 from backend.app.jobs.timeutil import utc_now
+from backend.app.graph.runner import ResearchGraphRunner, RunNotPaused
+from backend.app.graph.control import RunControl, RunStopped, control
+from backend.app.graph.events import number_events
+from backend.app.providers.errors import ModelClientError
 from backend.app.cost_estimate import refresh_estimated_cost
 from backend.app.schemas.research import ReviewDecision
+from backend.app.security.egress_fetch import validate_public_url_syntax
 
 
 # Set by the consumer (same thread as execute) when the heartbeat loses the lease.
@@ -77,9 +82,14 @@ class GraphJobExecutor:
             attempts = job.attempts
             topic = job.topic
             owner_id = job.owner_id
-            job.provider_work_started = 1
-            job.updated_at = utc_now()
-            session.commit()
+            worker_id = job.lease_owner
+            started = bool(job.provider_work_started)
+            seconds = budget["max_wall_clock_seconds"] - job.elapsed_ms / 1000
+            requests = 0
+            if resume_action and attempts > 1:
+                requests = session.scalar(select(func.count()).select_from(JobEvent).where(
+                    JobEvent.job_id == job_id, JobEvent.event_type == "review.requested"
+                )) or 0
         except Exception:
             session.rollback()
             return ExecutionResult(
@@ -91,32 +101,67 @@ class GraphJobExecutor:
         finally:
             session.close()
 
+        from backend.app.jobs.persist import ProgressWriter
+
+        lost = LEASE_LOST.get()
+        limit = min(12, budget["max_model_calls"])
+        deadline = time.monotonic() + seconds
+
+        def check() -> None:
+            if lost and lost.is_set():
+                raise RunStopped("lease_lost")
+
+        def reserve_model() -> None:
+            # Commit before dispatch. A crash cannot reset the budget or refund a paid call.
+            nonlocal started
+            with session_factory() as db, db.begin():
+                count = db.scalar(
+                    update(ResearchJob).where(
+                        ResearchJob.id == job_id,
+                        ResearchJob.lease_owner == worker_id,
+                        ResearchJob.lease_expires_at > utc_now(),
+                        ResearchJob.status == "running",
+                        ResearchJob.cancel_requested == 0,
+                        ResearchJob.model_attempts < limit,
+                    ).values(
+                        model_attempts=ResearchJob.model_attempts + 1, provider_work_started=1,
+                    ).returning(ResearchJob.model_attempts)
+                )
+                if count is None:
+                    row = db.get(ResearchJob, job_id)
+                    if (row is None or row.lease_owner != worker_id or row.status != "running"
+                            or not row.lease_expires_at or row.lease_expires_at <= utc_now()):
+                        raise RunStopped("lease_lost")
+                    if row.cancel_requested:
+                        raise RunStopped("cancelled")
+                    raise ModelClientError("Model budget exhausted.", error_class="model_budget")
+            started = True
+
+        token = control.set(RunControl(deadline=deadline, check=check, reserve_model=reserve_model))
         try:
+            runner = self._runner(limit)
+            if isinstance(runner, ResearchGraphRunner):
+                runner.on_progress = ProgressWriter(session_factory, job_id, worker_id)
             result = _run_graph(
-                runner=self._runner(budget["max_model_calls"]),
-                job_id=job_id,
-                topic=topic,
-                owner_id=owner_id,
-                resume_action=resume_action,
-                resume_comments=resume_comments,
-                attempts=attempts,
-                max_wall_clock_seconds=budget["max_wall_clock_seconds"],
+                runner=runner, job_id=job_id, topic=topic, owner_id=owner_id,
+                resume_action=resume_action, resume_comments=resume_comments,
+                attempts=attempts, review_requests=requests, max_wall_clock_seconds=seconds,
             )
+            result.provider_work_started |= started
+            return result
+        except RunStopped as exc:
+            reason = str(exc)
+            status = {"wall_clock": "expired", "cancelled": "cancelled"}.get(reason, "failed")
+            return ExecutionResult(status=status, provider_work_started=started, error_code=reason, stop_reason=reason)
         except RunNotPaused:
-            return ExecutionResult(
-                status="failed",
-                provider_work_started=True,
-                error_code="review_not_paused",
-                error_detail="review_not_paused",
-            )
+            return ExecutionResult(status="failed", provider_work_started=started, error_code="review_not_paused")
         except Exception as exc:
             return ExecutionResult(
-                status="failed",
-                provider_work_started=True,
-                error_code="graph_error",
+                status="failed", provider_work_started=started, error_code="graph_error",
                 error_detail=type(exc).__name__,
             )
-        return result
+        finally:
+            control.reset(token)
 
     def _runner(self, max_model_calls: int) -> ResearchGraphRunner:
         client = self.model_client
@@ -178,7 +223,8 @@ def _run_graph(
     resume_action: str | None,
     resume_comments: str,
     attempts: int,
-    max_wall_clock_seconds: int,
+    max_wall_clock_seconds: float,
+    review_requests: int = 0,
 ) -> ExecutionResult:
     # Explicit zero must reject before any graph work; do not start then expire.
     if max_wall_clock_seconds <= 0:
@@ -190,22 +236,22 @@ def _run_graph(
         )
     if isinstance(runner, ResearchGraphRunner):
         # The runner checks this between graph steps; an in-flight provider call is not interrupted.
-        runner.deadline = time.monotonic() + max_wall_clock_seconds
+        runner.deadline = control.get().deadline or time.monotonic() + max_wall_clock_seconds
         lost = LEASE_LOST.get()
         runner.should_stop = lost.is_set if lost is not None else None
-    if resume_action:
-        return _from_outcome(
-            runner.resume(
-                job_id,
-                ReviewDecision(action=resume_action, comments=resume_comments),
-            )
-        )
     if attempts > 1:
         has_values, interrupted, state = runner.peek(job_id)
-        if interrupted:
+        consumed = sum(event.get("type") == "review.resumed" for event in state.get("events", []))
+        if interrupted and (not resume_action or (review_requests and consumed >= review_requests)):
+            # A revised draft already reached the next review before the worker died.
+            state["events"] = number_events(state.get("events", []))
             return _from_state(state, status="review_required")
-        if has_values:
+        if has_values and not interrupted:
             return _from_outcome(runner.continue_from_checkpoint(job_id))
+    if resume_action:
+        return _from_outcome(
+            runner.resume(job_id, ReviewDecision(action=resume_action, comments=resume_comments))
+        )
     outcome = runner.start(topic, owner_id=owner_id, run_id=job_id)
     return _from_outcome(outcome)
 
@@ -236,14 +282,14 @@ def _from_state(state: dict[str, Any], *, status: str) -> ExecutionResult:
     usage = refresh_estimated_cost(dict(state.get("usage") or {}))
     return ExecutionResult(
         status=status,
-        provider_work_started=True,
+        provider_work_started=bool(usage.get("llm_calls")),
         approval_status=state.get("approval_status"),
         stop_reason=state.get("stop_reason"),
         events=list(state.get("events") or []),
         sources=list(state.get("sources") or []),
         passages=list(state.get("passages") or []),
         claims=list(state.get("claims") or []),
-        report_markdown=_render_report(state.get("report_draft")),
+        report_markdown=_render_report(state.get("report_draft"), state.get("sources"), state.get("passages")),
         usage=usage,
     )
 
@@ -273,15 +319,46 @@ class LifespanGraphExecutor:
         return GraphJobExecutor(self.settings, checkpointer=self._memory).execute(session_factory, job_id)
 
 
-def _render_report(draft: object) -> str | None:
+def _render_report(draft: object, sources: list[dict] | None = None, passages: list[dict] | None = None) -> str | None:
     if not isinstance(draft, dict):
         return None
+    urls = {}
+    for source in sources or []:
+        url = source.get("canonical_url") or source.get("url")
+        if not isinstance(url, str) or any(c in url for c in "<>\\\r\n") or len(url) > 2048:
+            continue
+        try:
+            validate_public_url_syntax(url)
+        except ValueError:
+            continue
+        urls[source["source_id"]] = url
+    by_evidence = {p["evidence_id"]: urls.get(p["source_id"]) for p in passages or []}
+    references: dict[str, int] = {}
+    footer: list[str] = []
     lines = [f"# {draft.get('title') or 'Research report'}", ""]
     for section in draft.get("sections") or []:
         if not isinstance(section, dict):
             continue
-        lines.append(f"## {section.get('heading') or 'Section'}")
-        lines.append(str(section.get("body") or ""))
-        lines.append("")
-    rendered = "\n".join(lines).strip()
-    return rendered[:20000] or None
+        kind = section.get("kind") or "finding"
+        prefix = "" if kind == "finding" else f"{str(kind).capitalize()}: "
+        block = [f"## {prefix}{section.get('heading') or 'Section'}", str(section.get("body") or "")]
+        links = []
+        for eid in section.get("evidence_ids") or []:
+            url = by_evidence.get(eid)
+            if url:
+                index = references.setdefault(url, len(references) + 1)
+                marker = f"[{index}](<{url}>)"
+                if marker not in links:
+                    links.append(marker)
+        if links:
+            block.append(" ".join(links))
+        for field, label in (("claim_ids", "Claims"), ("evidence_ids", "Evidence")):
+            ids = section.get(field) or []
+            if ids:
+                block.extend(["", f"{label}: {', '.join(ids)}"])
+        candidate = ["## Sources", ""] + [f"{n}. <{url}>" for url, n in references.items()] if references else []
+        if len("\n".join(lines + block + [""] + candidate)) > 20000:
+            break
+        footer = candidate
+        lines.extend([*block, ""])
+    return "\n".join(lines + footer).strip() or None

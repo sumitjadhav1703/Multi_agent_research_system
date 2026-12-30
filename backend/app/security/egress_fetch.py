@@ -8,6 +8,7 @@ from __future__ import annotations
 import ipaddress
 import socket
 import ssl
+import threading
 import time
 import zlib
 from collections.abc import Callable
@@ -66,6 +67,14 @@ class PublicFetch:
     status: int
     content_type: str
     body: bytes
+
+
+def validate_public_url_syntax(url: str) -> None:
+    """Reject invalid search hits, including blocked literals, without doing DNS."""
+    target = _parse_public_url(url)
+    literal = _literal_ip(target.host)
+    if literal is not None and _blocked_ip(literal):
+        raise EgressBlocked("Private network addresses are blocked.")
 
 
 def resolve_global_ips(url: str, *, resolver: Resolver | None = None) -> list[str]:
@@ -128,28 +137,35 @@ def fetch_public_url(
     connector = dial or _dial_ip
     wrap = tls_wrap or _tls_wrap
     for _ in range(max_hops):
-        if time.monotonic() >= deadline:
-            raise TimeoutError("public fetch deadline exceeded")
-        remaining = max(0.1, deadline - time.monotonic())
+        _remaining(deadline)
         parsed = _parse_public_url(current)
         ips = resolve_global_ips(current, resolver=resolver)
-        sock = _connect_first(ips, parsed.port, min(connect_timeout, remaining), connector)
+        sock = _connect_first(ips, parsed.port, connect_timeout, connector, deadline)
         try:
-            sock.settimeout(min(connect_timeout, read_timeout, remaining))
+            sock.settimeout(min(connect_timeout, read_timeout, _remaining(deadline)))
             if parsed.scheme == "https":
                 sock = wrap(sock, parsed.host)
-            conn, response = _http_get(sock, parsed, read_timeout)
+            # Socket timeouts only bound idle time. Interrupt a steadily trickling
+            # header or body even when http.client hasn't returned from read().
+            timer = threading.Timer(_remaining(deadline), _interrupt_read, args=(sock,))
+            timer.daemon = True
+            timer.start()
             try:
-                fetched, redirect_to = _interpret(
-                    response,
-                    current,
-                    max_bytes=max_bytes,
-                    require_html=require_html,
-                    deadline=deadline,
-                )
+                conn, response = _http_get(sock, parsed, min(read_timeout, _remaining(deadline)))
+                try:
+                    fetched, redirect_to = _interpret(
+                        response,
+                        current,
+                        max_bytes=max_bytes,
+                        require_html=require_html,
+                        deadline=deadline,
+                    )
+                    _remaining(deadline)
+                finally:
+                    response.close()
+                    conn.close()
             finally:
-                response.close()
-                conn.close()
+                timer.cancel()
         finally:
             sock.close()
         if redirect_to is None:
@@ -160,11 +176,26 @@ def fetch_public_url(
     raise EgressRedirectLimit("Too many redirects.")
 
 
-def _connect_first(ips: list[str], port: int, timeout: float, dial: Dial) -> socket.socket:
+def _remaining(deadline: float) -> float:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("public fetch deadline exceeded")
+    return remaining
+
+
+def _interrupt_read(sock: socket.socket) -> None:
+    try:
+        sock.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass  # The request may already have closed the socket.
+
+
+def _connect_first(ips: list[str], port: int, timeout: float, dial: Dial, deadline: float) -> socket.socket:
     last: OSError | None = None
     for ip in ips:
+        budget = min(timeout, _remaining(deadline))
         try:
-            return dial(ip, port, timeout)
+            return dial(ip, port, budget)
         except OSError as exc:
             last = exc
     if last is None:
@@ -246,6 +277,8 @@ def _interpret(
     if declared is not None and declared > max_bytes:
         raise EgressTooLarge("response exceeds the extraction limit")
     body = _read_capped(response, max_bytes, deadline)
+    if declared is not None and len(body) != declared:
+        raise OSError("incomplete response body")
     body = _decode_content(body, response.getheader("Content-Encoding") or "", max_bytes)
     return PublicFetch(url=current, status=status, content_type=content_type, body=body), None
 
@@ -321,6 +354,8 @@ def _decompress(
         raise OSError("content encoding failed") from exc
     if len(out) > max_bytes or decompressor.unconsumed_tail:
         raise EgressTooLarge("response exceeds the extraction limit")
+    if not decompressor.eof or decompressor.unused_data:
+        raise OSError("incomplete or unsupported compressed response")
     return out
 
 

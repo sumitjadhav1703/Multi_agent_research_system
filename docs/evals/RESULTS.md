@@ -1,11 +1,19 @@
 # Evaluation results
 
-**Run date of this file:** 2026-11-09  
+## Release checks at `d68c4f3`
+
+The [deterministic command](DATASET_CARD.md) matched 45 synthetic fixtures across 32 cases with zero mismatches and zero unlabeled issues. The separate [graph comparison](../review-followup.md) used 15 scripted scenarios. Correctly supported claims increased from 5 to 8, false support dropped from 2 to 0, simulated searches fell from 23 to 20 and model attempts fell from 76 to 67. Local median time increased in that comparison. These inputs cannot establish hosted speed or live answer quality.
+
+The [published summary](published-summary.json) still represents the original 20 hand-built fixtures. Keep the API, console and Worker on the same snapshot. Do not replace it with deterministic results.
+
+## Historical judge run
+
+**Judge date:** 2026-11-09\
 **Dataset:** `golden-v0.1` (32 questions). See `evals/DATASET_CARD.md`.  
 **Systems compared:** none. V1, V2-A, and V2-B have not been run on this set.  
 **Frozen source snapshot:** no. `snapshot_status` remains `not_frozen`.
 
-## LLM-judge metrics (Meta Model API — current)
+## LLM-judge metrics (Meta Model API — historical)
 
 Offline DeepEval scored the **20 hand-built fixture runs** (`system: fixture`) with Meta Model API Muse Spark **contributor** via LiteLLM. This is **not** a V1 versus V2 research-system table. Means exclude skipped/null rows. A null is not a zero. Contributor tier may allow Meta training on prompts; fixtures are synthetic.
 
@@ -55,11 +63,13 @@ Pass/fail codes on hand-built fixture artifacts (`system: fixture`), not quality
 
 On 2026-11-09 the fixture self-check reported `dataset=32 runs=20 fixture_mismatches=0 unlabeled_issues=0`. Raw: `evals/results/deterministic-2026-11-09.json`. Published with the judge summary above (`docs/evals/published-summary.json` is the single source the console, API, and MCP Worker read).
 
-## Commands
+The default deterministic suite has since added controls for the 25 previously unrepresented IDs. The measured judge summary and chart still describe the original 20 fixtures covering seven distinct IDs.
+
+## Historical input commands
 
 ```text
 PYTHONPATH=. python -m unittest discover -s evals/tests -v
-PYTHONPATH=. python -m evals.cli deterministic
+PYTHONPATH=. python -m evals.cli deterministic --runs evals/fixtures/runs.json
 RM_EVAL_JUDGE=1 PYTHONPATH=. python -m evals.cli judge --confirm-offline --output evals/results/meta-muse-full.json
 ```
 

@@ -1,14 +1,35 @@
 # ResearchMind 2.0 — Implementation Status
 
-**Updated:** 2026-11-10 (wipe-ready handoff)  
-**Git:** `main` is the deployed Singapore stack; audit hardening is on `fix/audit-hardening` — clone from `https://github.com/sumitjadhav1703/Multi_agent_research_system.git`  
-**Current gate:** **First-release SoT gaps closed or residual-documented; whole-project offline matrix green; live Singapore smoke + bug bash recorded.** Neon `aws-ap-southeast-1`, Render `singapore` API, Vercel console `sin1`, MCP Worker live. Retention env set on Render. Not “production-ready.”
+## Reliability release change record
 
-> **Reading guide (2026-11-10):** the follow-ups and milestone sections below are dated records of what was true when written (test counts, file names, "no public URL", `tools.py`, `requirements-fetch.txt`, 2026-11-07 eval note). Where a later change superseded a statement, a "(superseded ...)" note says so. For current state use the audit-hardening follow-up directly below, [`README.md`](../README.md), [`deployment-report.md`](deployment-report.md), and [`TEST_INVENTORY.md`](TEST_INVENTORY.md).
+| Revision | Change and reason | Verification |
+| --- | --- | --- |
+| [d771f10](https://github.com/sumitjadhav1703/Multi_agent_research_system/commit/d771f10cbae24b2e6ee7214232cf2dfb951747b9) | Replaced idle database polling with request-driven startup and cleanup. Persisted execution budgets, tightened fallback rules, streamed in-progress events and improved evidence checks, console recovery and Worker reads. | [Review evidence](review-followup.md), [dependency findings](dependency-review.md) and [file-by-file diff](https://github.com/sumitjadhav1703/Multi_agent_research_system/compare/4bd3524...d771f10) |
+| [d68c4f3](https://github.com/sumitjadhav1703/Multi_agent_research_system/commit/d68c4f35f07e6933f970070afd5fc757de5ab483) | Extended the existing [PostgreSQL test](../backend/tests/test_postgres_durability.py) to restart the server and verify legacy drafts, events, usage and counters. No runtime change. | [Push](https://github.com/sumitjadhav1703/Multi_agent_research_system/actions/runs/52587912131) and [PR](https://github.com/sumitjadhav1703/Multi_agent_research_system/actions/runs/52587976846) each passed six jobs. See [test counts](TEST_INVENTORY.md). |
+| Documentation follow-up | Added the [maintenance guide](MAINTENANCE.md), corrected setup instructions and separated historical evidence from release procedures. | Check the current [draft PR results](https://github.com/sumitjadhav1703/Multi_agent_research_system/pull/20/checks) before release. |
+
+**Release decision at preflight** — Hold for dependency review, recovery safeguards and explicit approval. See the [deployment plan](deployment-report.md). No production timings or deployed versions were verified for these commits.
+
+## Current repository behavior
+
+The changes below describe the code in this checkout. Hosted behavior still needs verification after deployment.
+
+- The first database-backed request initializes storage, migrations, checkpoints and the consumer. Liveness and documentation requests leave the database asleep. Concurrent requests share initialization. After an error the next eligible request retries with backoff.
+- An empty queue waits for work without polling. Pending leases and delayed jobs can schedule a recovery wake. The Worker has no scheduled ping.
+- With retention enabled, API reads exclude terminal jobs created more than two days ago and reviews idle longer than two days by default. Active jobs are exempt. Cleanup runs in bounded batches on database-backed requests, so physical deletion may happen later.
+- Each provider attempt counts against the run budget. Only a production research role can make a paid Meta call after both free routes fail transiently, subject to the explicit switch, key, approved ID and remaining budget. The offline judge has separate controls.
+- The deterministic check now exercises all 32 golden cases with 45 synthetic fixtures. The published judge results still refer to the historical 20 fixtures. See [evaluation guidance](evals/DATASET_CARD.md).
+- The [follow-up review](review-followup.md) covers incremental progress during slow calls, the migration, dependency findings and 15 additional scripted graph cases. New runs leave the claim list empty when extraction produces no claims. The historical excerpt seeding described below applies to earlier versions only.
+
+## Historical handoff from 2026-11-10
+**Git:** `main` is the deployed Singapore stack; audit hardening is on `fix/audit-hardening` — clone from `https://github.com/sumitjadhav1703/Multi_agent_research_system.git`  
+**Gate at handoff:** **First-release SoT gaps closed or residual-documented; whole-project offline matrix green; live Singapore smoke + bug bash recorded.** Neon `aws-ap-southeast-1`, Render `singapore` API, Vercel console `sin1`, MCP Worker live. Retention env set on Render. Not “production-ready.”
+
+> **Reading guide (2026-11-10):** the follow-ups and milestone sections below are dated records of what was true when written (test counts, file names, "no public URL", `tools.py`, `requirements-fetch.txt`, 2026-11-07 eval note). Where a later change superseded a statement, a "(superseded ...)" note says so. For current behavior see the summary above, [`README.md`](../README.md), [`deployment-report.md`](deployment-report.md), and [`TEST_INVENTORY.md`](TEST_INVENTORY.md).
 
 ### Follow-up: audit hardening (2026-11-10, fix/audit-hardening)
 
-- **Current state (supersedes older statements below):** backend no longer imports root `tools.py`; scraping is `backend/app/research/fetch.py` (overall read deadline). `backend/requirements-fetch.txt` deleted; bs4/soupsieve/tavily-python are in `backend/requirements.txt`; langchain is not in the API image. V1 moved unchanged into `v1/` (run tests with `cd v1 && python -m unittest discover -s tests`), tested in CI job `v1`.
+- **State at handoff:** backend no longer imports root `tools.py`; scraping is `backend/app/research/fetch.py` (overall read deadline). `backend/requirements-fetch.txt` deleted; bs4/soupsieve/tavily-python are in `backend/requirements.txt`; langchain is not in the API image. V1 moved unchanged into `v1/` (run tests with `cd v1 && python -m unittest discover -s tests`), tested in CI job `v1`.
 - `gemini/gemini-2.0-flash` and `mock/free-model` removed from the default/production allowlist. Meta last resort only with `META_LAST_RESORT_ENABLED=true` + key + allowlisted model.
 - Graph: round-robin passages (follow-up evidence read), retry needs a free source slot, empty content falls back, wall-clock enforced between steps (`expired` / `wall_clock`), revise at limit returns to review.
 - Jobs: review resume resets attempts, conditional cancel/review UPDATEs, periodic recovery, background DB-init retry, consumer wake + `QUEUE_IDLE_POLL_SECONDS=300`, lost lease stops graph, SSE off event loop (15 min cap), Turnstile without `remoteip` plus hostname check. Migration `0002` (usage_ledger identity index, duplicate indexes dropped).

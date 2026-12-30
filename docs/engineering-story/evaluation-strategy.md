@@ -1,5 +1,9 @@
 # Evaluation strategy
 
+## Interpreting a change
+
+Run the [deterministic checks](../evals/DATASET_CARD.md) to verify fixture labels and coverage. Use the [graph controls](../review-followup.md) to detect regressions in extraction and verification. Neither command invokes the judge. Compare support errors and simulated calls separately. Preserve the [published snapshot](../evals/published-summary.json) when changing graph code.
+
 **Primary framework:** DeepEval (selected in SoT) — **do not replace with RAGAS**  
 **Harness:** `evals/` · pin `deepeval==4.3.3` in `evals/requirements.txt` only  
 **Results file:** [`../evals/RESULTS.md`](../evals/RESULTS.md) — judge scores exist for the 20 fixtures only; V1/V2 scores **NOT MEASURED**  
@@ -118,7 +122,9 @@ Until then, resume bullets must not claim “X% quality improvement.”
 
 ---
 
-## Fixture self-check evidence
+## Historical fixture self-check evidence
+
+The current default deterministic command adds 25 synthetic controls for the previously uncovered questions. Run with `--runs evals/fixtures/runs.json` to reproduce the original fixture set.
 
 ```text
 dataset=32 runs=20 fixture_mismatches=0 unlabeled_issues=0
