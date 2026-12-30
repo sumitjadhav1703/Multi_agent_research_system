@@ -1,9 +1,10 @@
 # ResearchMind 2.0 — Engineering Story
 
-**Last verified:** 2026-11-10 against branch `fix/audit-hardening`  
-**Authoritative product/architecture spec:** [`../RESEARCHMIND_2_0_SOURCE_OF_TRUTH.md`](../RESEARCHMIND_2_0_SOURCE_OF_TRUTH.md)  
-**Live execution status:** [`../IMPLEMENTATION_STATUS.md`](../IMPLEMENTATION_STATUS.md)  
-**Measured hosts:** [`../deployment-report.md`](../deployment-report.md)
+Start with the [maintenance guide](../MAINTENANCE.md) for change procedures. These chapters describe reliability changes in `d771f10` and PostgreSQL coverage in `d68c4f3`. The [offline verification record](../review-followup.md) covers this code. Hosted URLs, provider probes and plan limits describe earlier observations. Verify the deployed revision before citing them for a release.
+
+**Original design:** [`../RESEARCHMIND_2_0_SOURCE_OF_TRUTH.md`](../RESEARCHMIND_2_0_SOURCE_OF_TRUTH.md)\
+**Implementation history:** [`../IMPLEMENTATION_STATUS.md`](../IMPLEMENTATION_STATUS.md)\
+**Earlier deployment:** [`../deployment-report.md`](../deployment-report.md)
 
 This folder is the portfolio engineering narrative for ResearchMind. It explains what V1 was, what bottlenecks the code actually had, why V2 was designed the way it was, what is implemented versus planned, and which metrics remain unmeasured.
 
@@ -34,8 +35,8 @@ ResearchMind turns a research question into an evidence-linked draft. The origin
 
 | Surface | URL | Status |
 |---|---|---|
-| Research Console | https://researchmind-console.vercel.app | Documented live HTML shell |
-| API | https://researchmind-api-sg.onrender.com | Documented live health/ready |
+| Research Console | https://researchmind-console.vercel.app | Previously served the HTML shell. Release revision unverified. |
+| API | https://researchmind-api-sg.onrender.com | Previously responded to readiness. Release revision unverified. |
 | MCP Worker | https://researchmind-mcp.jadhavsumit534.workers.dev | Documented deployed forwarder |
 | Neon | `aws-ap-southeast-1` project `lively-star-88380432` | Wired as API `DATABASE_URL` |
 
@@ -115,9 +116,9 @@ flowchart LR
 | FastAPI + health/CORS | IMPLEMENTED · VERIFIED |
 | LiteLLM SDK Router, free routes first | IMPLEMENTED · VERIFIED (mock); live partial |
 | LangGraph evidence graph | IMPLEMENTED · VERIFIED |
-| Postgres jobs/quotas/events/checkpoints | IMPLEMENTED · VERIFIED (local Postgres; Neon live wired) |
+| Postgres jobs/quotas/events/checkpoints | IMPLEMENTED · VERIFIED (local Postgres, see the migration guide for production checks) |
 | SSE replay + React console | IMPLEMENTED · VERIFIED (unit) |
-| Thin MCP Worker | IMPLEMENTED · VERIFIED · deployed |
+| Thin MCP Worker | IMPLEMENTED · VERIFIED offline |
 | DeepEval scored comparison | PARTIALLY (harness + fixture-only judge run; V1/V2 comparison NOT MEASURED) |
 | OpenTelemetry collector path | PARTIALLY (code + redaction; export default off) |
 | PDF parsing / pgvector / WebSockets / MCP OAuth | DEFERRED / PLANNED |
@@ -143,7 +144,7 @@ flowchart TD
   Cit --> HR{human review interrupt}
   HR -->|approve| Done[complete]
   HR -->|revise ×1| Write
-  HR -->|reject| Fail[fail]
+  HR -->|reject| Rejected[rejected]
 ```
 
 Ceilings live in `backend/app/graph/limits.py` (`GraphLimits`): ≤3 subquestions, ≤2 workers, ≤6 sources, ≤4 searches, 1 evidence retry, 1 revision, PDF off.
@@ -194,15 +195,17 @@ Profile A (approved): one Render Free Docker web service (`WEB_CONCURRENCY=1`), 
 
 ---
 
-## 8. Current development status (summary)
+## 8. Verification at `d68c4f3`
+
+The four suites below passed 368 tests. The evaluator separately passed 25 tests with one optional skip. All 45 synthetic fixtures matched. See [benchmarking](benchmarking-and-performance.md) for context and [migration 0003](../migration-0003.md) for recovery steps.
 
 | Area | Status |
 |---|---|
 | V1 baseline frozen | VERIFIED offline (16 tests) |
-| V2 backend | IMPLEMENTED · VERIFIED offline (224 backend tests) |
-| React console | IMPLEMENTED · VERIFIED (47 unit tests + build) |
-| MCP Worker | IMPLEMENTED · VERIFIED (31 tests) · deployed |
-| Singapore public stack | Documented live |
+| V2 backend | IMPLEMENTED · VERIFIED offline (257 backend tests including disposable PostgreSQL) |
+| React console | IMPLEMENTED · VERIFIED (59 unit tests + build) |
+| MCP Worker | IMPLEMENTED · VERIFIED (36 tests + dry run) |
+| Singapore public stack | Previous deployment documented, release revision unverified |
 | End-to-end live research quality scores (V1 or V2) | NOT MEASURED |
 | Cold-start / RSS / cost USD | NOT MEASURED |
 | SSRF fully closed | NOT IMPLEMENTED (residual) |

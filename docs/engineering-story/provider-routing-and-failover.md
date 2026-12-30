@@ -1,5 +1,11 @@
 # Provider routing and failover
 
+## Changing a deployment alias
+
+[Router setup](../../backend/app/providers/router_factory.py) registers the free aliases. [ModelClient](../../backend/app/providers/client.py) reserves each attempt before dispatch. Preserve this boundary to avoid hidden retries. Strict schema options apply only to the researcher and verifier on Groq GPT-OSS 20B and 120B. Rebuild request options on fallback so provider-specific flags stay on the intended route.
+
+Exercise primary success, a transient fallback, rejected credentials, invalid output and budget exhaustion with mocks. A paid attempt requires both free deployments to fail transiently and every [production gate](../ADR/0002-provider-routing.md) to pass. A free primary alone cannot guarantee zero spend.
+
 **ADR:** [`../ADR/0002-provider-routing.md`](../ADR/0002-provider-routing.md)  
 **Code:** `backend/app/providers/*`, `backend/app/core/config.py`  
 **External doc check:** LiteLLM Router/Proxy ([docs.litellm.ai](https://docs.litellm.ai/)), 2026-11-08  
@@ -15,7 +21,7 @@ Provider free-tier quotas, RPM, and model catalogs change frequently. Treat tabl
 | Process | In-process inside FastAPI | Separate gateway service |
 | Ops | Config via env / Settings | YAML + proxy deploy |
 | RAM on Render Free | Shares 512 MB with API + consumer | Competes as second service |
-| Fallbacks | `Router(..., fallbacks=[...])` | Proxy `router_settings.fallbacks` |
+| Fallbacks | `ModelClient` dispatches explicit aliases with Router `fallbacks=[]` | Proxy `router_settings.fallbacks` |
 | ResearchMind choice | **SDK Router** | Rejected for first release |
 
 ResearchMind sets underlying SDK `max_retries=0` and `LITELLM_NUM_RETRIES=0` by default, with **at most one** configured fallback alias per role, to avoid retry storms and duplicate billed work after timeouts.

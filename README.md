@@ -21,8 +21,9 @@ thin MCP server sit around it.
 
 [**Live demo**](https://researchmind-console.vercel.app/)
 · [Research Console](https://researchmind-console.vercel.app/app/)
-· [API health](https://researchmind-api-sg.onrender.com/api/v1/health/ready)
+· [API liveness](https://researchmind-api-sg.onrender.com/api/v1/health/live)
 · [MCP server](https://researchmind-mcp.jadhavsumit534.workers.dev/)
+· [Maintenance guide](docs/MAINTENANCE.md)
 · [Engineering story](docs/engineering-story/README.md)
 
 </div>
@@ -131,12 +132,11 @@ flowchart LR
 
 ```bash
 curl -fsS https://researchmind-api-sg.onrender.com/api/v1/health/live
-curl -fsS https://researchmind-api-sg.onrender.com/api/v1/health/ready
 ```
 
-> Use `/api/v1/health/live` for process health checks. Calling `/api/v1/health/ready` accesses Postgres. Leave scheduled pings disabled. The first database request after inactivity can take longer.
+> Use `/api/v1/health/live` for process health checks. Readiness can initialize Postgres, apply migrations, clean up expired data and start queued work. Check the [rollout safeguards](docs/deployment-report.md) before requesting readiness on a hosted instance. Leave scheduled pings disabled. The first database request after inactivity can take longer.
 
-**Try it:** open the [console](https://researchmind-console.vercel.app/app/), pass the Turnstile check, and ask one public, non-sensitive question. Watch the live run, then open **Report** and **Evidence**. Each guest identity gets one run.
+**Using the demo** consumes a guest entitlement and provider quota. Submit only public, non-sensitive questions. For release testing, follow the [cost and approval checks](docs/deployment-report.md) before starting a run. The production configuration permits a paid last resort.
 
 ---
 
@@ -161,7 +161,7 @@ docs/                   ADRs, engineering story, eval results, status, risks
 infra/                  Docker entrypoint
 scripts/                Offline test matrix
 v1/                     Frozen V1 Streamlit app (not deployed)
-.github/workflows/      CI, MCP deploy, manual keep-awake
+.github/workflows/      CI, MCP deploy, manual liveness check
 Dockerfile · render.yaml · vercel.json · .env.example
 ```
 
@@ -179,19 +179,26 @@ cd Multi_agent_research_system
 
 python3.13 -m venv .venv && source .venv/bin/activate
 pip install -r backend/requirements.txt
-cp .env.example .env   # never commit .env
+test -e .env || cp .env.example .env   # keep existing local settings private
 ```
 
-For an offline run with no keys, set these in `.env`:
+For local API development, verify the shell and local `.env` both point to local storage. Start each service from the repository root in a separate terminal. Use these settings in `.env`.
 
 ```bash
 USE_MOCK_PROVIDER=true
+META_LAST_RESORT_ENABLED=false
 DATABASE_URL=sqlite:///./local.db
 QUEUE_CONSUMER_ENABLED=true
 ```
 
 ```bash
 PYTHONPATH=. uvicorn backend.app.main:app --reload --port 8000
+```
+
+Check the local process and database from another terminal.
+
+```bash
+curl -fsS http://127.0.0.1:8000/api/v1/health/live
 curl -fsS http://127.0.0.1:8000/api/v1/health/ready
 ```
 
@@ -226,7 +233,7 @@ All backend settings are environment variables, read by `backend/app/core/config
 
 | Variable | Purpose |
 | --- | --- |
-| `DATABASE_URL` | Postgres (Neon) or `sqlite:///…` connection string |
+| `DATABASE_URL` | Use `postgresql://` or `postgres://` for durable checkpoints. A driver-qualified SQLAlchemy URL misses the saver selection. Use `sqlite:///…` only for local work. |
 | `USE_MOCK_PROVIDER` | `true` for offline and CI, `false` for real models |
 | `ALLOW_PAID_MODELS` | Must stay `false`. Configuring Meta as an ordinary role model fails validation. |
 | `FREE_MODEL_ALLOWLIST` | Comma-separated LiteLLM model ids every role model must match |
@@ -253,16 +260,16 @@ Base path `/api/v1`. Everything except health and guest sign-up needs `Authoriza
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `GET` | `/health/live` | Process is up (no DB call) |
-| `GET` | `/health/ready` | DB reachable: `status`, `database`, `use_mock_provider` |
+| `GET` | `/health/ready` | Checks storage and the consumer when enabled. Returns 503 if unavailable. |
 | `POST` | `/guest-identities` | Exchange a Turnstile token for a guest token |
-| `POST` | `/research-runs` | Start a run. Needs an `Idempotency-Key` header and returns `202` with the queued run. |
+| `POST` | `/research-runs` | Supply `Idempotency-Key`. A new run and a matching replay both return `202`. A replay reuses the original run. A different topic with the same key conflicts. |
 | `GET` | `/research-runs/{id}` | Run snapshot: status, budgets, usage |
 | `GET` | `/research-runs/{id}/events` | Saved events (replay) |
 | `GET` | `/research-runs/{id}/events/stream` | Live SSE stream, with `Last-Event-ID` resume |
 | `POST` | `/research-runs/{id}/approve` · `/revise` · `/reject` | Review a paused run |
 | `POST` | `/research-runs/{id}/cancel` | Cancel a run |
-| `GET` | `/research-runs/{id}/report` | Final report |
-| `GET` | `/research-runs/{id}/sources` | Sources and passages |
+| `GET` | `/research-runs/{id}/report` | Latest draft or approved report, possibly null |
+| `GET` | `/research-runs/{id}/sources` | Source records. Use claim evidence for passages. |
 | `GET` | `/research-runs/{id}/claims/{claim_id}/evidence` | Evidence behind one claim |
 | `GET` | `/me/usage` | Quota meters and usage ledger totals |
 | `GET` | `/evaluation/summary` | Published offline evaluation snapshot |
@@ -279,7 +286,7 @@ The Worker at `https://researchmind-mcp.jadhavsumit534.workers.dev/mcp` exposes 
 | --- | --- |
 | `create_research_run` | Start a run |
 | `get_research_run` | Status and snapshot |
-| `get_research_report` | Final report |
+| `get_research_report` | Latest draft or approved report, possibly null |
 | `list_research_sources` | Sources for a run |
 | `get_claim_evidence` | Evidence for a claim |
 | `get_evaluation_summary` | Published eval snapshot |
@@ -290,21 +297,15 @@ Details: [`mcp-server/README.md`](mcp-server/README.md).
 
 ## Testing and CI
 
-```bash
-scripts/run_offline_suites.sh                       # V1 + backend + evals (mock provider, SQLite)
-RUN_NODE_SUITES=1 scripts/run_offline_suites.sh     # plus frontend and MCP
-```
-
-Or each suite on its own:
+From the root, with backend dependencies installed, use a separate environment for V1. Install both Node projects with `npm ci` as shown above. Put `initdb`, `pg_ctl` and `createdb` on `PATH` for the required PostgreSQL checks. Leave `DATABASE_URL` unset and provider keys out of the test shell.
 
 ```bash
-USE_MOCK_PROVIDER=true DATABASE_URL= QUEUE_CONSUMER_ENABLED=false TURNSTILE_SECRET_KEY= \
-  PYTHONPATH=. python -m unittest discover -s backend/tests      # backend
-PYTHONPATH=. python -m unittest discover -s evals/tests            # evals
-cd v1 && python -m unittest discover -s tests                     # frozen V1
-cd frontend && npm run lint && npm run typecheck && npm test && npm run build
-cd mcp-server && npm test
+python3.13 -m venv v1/.venv
+v1/.venv/bin/python -m pip install -r v1/requirements.txt
+RUN_NODE_SUITES=1 REQUIRE_POSTGRES_TESTS=1 bash scripts/run_offline_suites.sh
 ```
+
+The [test inventory](docs/TEST_INVENTORY.md) has individual commands, PostgreSQL prerequisites and expected results. For graph changes also run `.venv/bin/python -m evals.graph_quality`.
 
 [GitHub Actions](.github/workflows/tests.yml) runs six jobs on every push and PR: `v1`, `backend` (with `pip check`), `evals`, `mcp`, `docker` (image build) and `frontend`.
 
@@ -343,11 +344,11 @@ RM_EVAL_JUDGE=1 PYTHONPATH=. python -m evals.cli judge --confirm-offline   # nee
 | --- | --- | --- |
 | **API** (Render) | Auto-deploys on push to `main`. Docker image, one worker, migrations run on the first database request. | [`render.yaml`](render.yaml), [`Dockerfile`](Dockerfile), [`infra/docker-entrypoint.sh`](infra/docker-entrypoint.sh) |
 | **Console** (Vercel) | Auto-deploys on push to `main`. Vite builds `/app` and copies the landing page to `/`. | [`vercel.json`](vercel.json) |
-| **MCP server** (Cloudflare) | A GitHub Action deploys on pushes that touch `mcp-server/**`. | [`deploy-mcp-worker.yml`](.github/workflows/deploy-mcp-worker.yml), [`wrangler.jsonc`](mcp-server/wrangler.jsonc) |
+| **MCP server** (Cloudflare) | The Action runs on `main` pushes changing `mcp-server/**` or the deploy workflow itself. Manual dispatch is also possible. | [`deploy-mcp-worker.yml`](.github/workflows/deploy-mcp-worker.yml), [`wrangler.jsonc`](mcp-server/wrangler.jsonc) |
 
-**Secrets are never in git.** Set them in each dashboard:
+Keep credentials out of Git. Both Vite variables are public in the browser bundle.
 
-| Where | Secrets |
+| Where | Configuration |
 | --- | --- |
 | Render | `DATABASE_URL`, provider keys, `TAVILY_API_KEY`, `TURNSTILE_SECRET_KEY`, `CORS_ORIGINS` |
 | Vercel | `VITE_API_BASE`, `VITE_TURNSTILE_SITE_KEY` |
@@ -379,6 +380,7 @@ Open risks and known issues are tracked in [`docs/RISK_REGISTER.md`](docs/RISK_R
 
 | Doc | What it covers |
 | --- | --- |
+| [Maintenance guide](docs/MAINTENANCE.md) | Release changes, code and test map, safe troubleshooting and future edits |
 | [`AGENTS.md`](AGENTS.md) | Full guide for working on this repo (start here) |
 | [`docs/engineering-story/`](docs/engineering-story/README.md) | Design narrative: pipeline, retrieval, streaming, cost, security, evaluation |
 | [`docs/ADR/`](docs/ADR/) | Architecture decision records |

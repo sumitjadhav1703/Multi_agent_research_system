@@ -1,5 +1,11 @@
 # Streaming and parallel execution
 
+## Trace a delayed event
+
+Follow the graph event through [persistence](../../backend/app/jobs/persist.py), [SSE](../../backend/app/api/v1/stream.py) and [the console](../../frontend/src/api/sse.ts). Compare committed sequence IDs with the reconnect cursor. A heartbeat keeps an active stream open but says nothing about graph progress.
+
+The [incremental review test](../../backend/tests/test_incremental_review.py) blocks a simulated model call and checks that earlier progress reaches the client. Check for duplicate events after revision and replay. A passing loopback test leaves hosted proxy buffering unmeasured.
+
 **SSE route:** `backend/app/api/v1/stream.py` — IMPLEMENTED · VERIFIED (`test_sse_stream.py`)  
 **Frontend consumer:** `frontend/src/api/sse.ts`, `hooks/useRunChannel.ts`  
 **SoT decision:** REST for commands; SSE for progress; no first-release WebSockets.

@@ -5,7 +5,7 @@ The [dependency review](dependency-review.md) lists the remaining Python advisor
 The [current behavior summary](IMPLEMENTATION_STATUS.md) supersedes dated deployment notes. R04 remains open.
 **Owners:** Parent orchestrator unless noted
 
-First-release demo is live on Singapore hosts. Highest residual demo risk remains **R07/BI-P1-6** (free-provider availability) and **R10** (Render Free sleep). **R04** SSRF stays partial. Fetch now lives in `backend/app/research/fetch.py` with an overall read deadline; still no egress proxy. See [`BUG_INVENTORY.md`](BUG_INVENTORY.md).
+The original deployment used Singapore hosts. PR #20 requires a separate [release decision](deployment-report.md). Highest residual demo risk remains **R07/BI-P1-6** (free-provider availability) and **R10** (Render Free sleep). **R04** SSRF stays partial. Fetch now lives in `backend/app/research/fetch.py` with an overall read deadline; still no egress proxy. See [`BUG_INVENTORY.md`](BUG_INVENTORY.md).
 
 Severity: Critical / High / Medium / Low  
 Likelihood: High / Medium / Low
@@ -33,7 +33,9 @@ Likelihood: High / Medium / Low
 | R15 | DeepEval LLM-judge cost on public path | Medium | Medium | M5 eval harness refuses without `RM_EVAL_JUDGE=1` and `--confirm-offline`. Not imported by the API. Not in CI. Still confirm no later milestone wires it into a request. | Test | Open |
 | R16 | Cloudflare MCP Worker accidentally duplicates graph logic | Medium | Low | Thin authenticated forwarder only; security review before M6 merge | Backend + Security | Open |
 | R17 | `gh` auth token invalid locally | Low | High (observed) | `gh auth refresh`; HTTPS clone works without it | User | Open |
-| R18 | Kit/docs merged but uncommitted; accidental loss or dirty main | Medium | Medium | Code and docs are on GitHub; keep `main` deployable (2026-11-10: audit work is on branch `fix/audit-hardening`) | Parent | Open (process) |
+| R18 | Unreviewed changes reach automatic deployment | Medium | High | Verify PR SHA and checks before approval. Preserve branch changes and record rollback versions. | Release owner | Open (process) |
+| R20 | [Transitive Python advisories](dependency-review.md) including critical serialization risk | Critical | Unverified | Re-audit pins and verify provider and tracing paths. Require a fix, isolation or explicit acceptance before release. | Backend | Release hold |
+| R21 | First database request triggers migration, cleanup or queued work | High | Configuration dependent | Confirm a recovery point and safe window before traffic. Use liveness for routine process checks. | Release owner | Open |
 | R19 | No V2 code yet — large delivery surface | Medium | Certain | Superseded: V2 is built and deployed (Singapore stack); V1 is preserved in `v1/` | Parent | Closed (stale) |
 
 ---
@@ -76,7 +78,7 @@ Verified against official docs on **2026-11-07** (not exhaustive product QA):
 | Turnstile | Server-side siteverify flow documented | https://developers.cloudflare.com/turnstile/get-started/server-side-validation/ |
 | Neon free limits | Exact numeric caps **not re-measured** this session — treat as **UNVERIFIED** until checked against Neon dashboard/docs at M3 | — |
 
-**Decision required before M1 provider wiring:** confirm which free Groq/Gemini/Mistral model IDs currently pass tool-calling + structured-output capability tests; pin only those that pass.
+**Provider changes.** Follow [ADR 0002](ADR/0002-provider-routing.md) and test the free routes and exception separately. Historical probes do not verify current availability.
 
 ---
 

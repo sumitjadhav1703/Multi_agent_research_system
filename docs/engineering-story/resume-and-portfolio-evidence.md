@@ -2,10 +2,11 @@
 
 **Purpose:** map claims to files, tests, and measured results. Unsupported wins stay **pending validation**.
 
-**Safe one-liner:**  
-ResearchMind 2.0 is a FastAPI + LangGraph + LiteLLM free-tier research demo with Neon-backed jobs/quotas, SSE progress, a React console, and a thin Cloudflare MCP Worker; offline suites and deterministic eval fixtures are green; Singapore public URLs are documented; LLM-judge scores exist only for hand-built fixtures, and V1/V2 quality and cold-start metrics were not measured.
+**Summary for the reliability release**
 
----
+ResearchMind uses FastAPI, LangGraph and PostgreSQL for resumable research jobs. It streams progress to a React console and exposes six tools through a Cloudflare Worker. The [release record](../IMPLEMENTATION_STATUS.md) documents automated checks, including a PostgreSQL restart with synthetic data.
+
+For any new claim, cite a revision, input set and measurement method. The [scripted experiment](../review-followup.md) supports fewer simulated requests. It cannot establish faster live research, lower bills or better answers on unseen questions. Verify deployed revisions separately.
 
 ## Claim ledger
 
@@ -24,8 +25,8 @@ ResearchMind 2.0 is a FastAPI + LangGraph + LiteLLM free-tier research demo with
 | Prompt-injection fixtures / fixed tools | graph tests, retrieval ports | injection cases in graph tests | Residual risk acknowledged | **Partial — not “solved injection”** |
 | Public Render/Vercel/Neon/CF deploy (Singapore) | deployment-report, render.yaml, vercel.json | health checks documented | Cold-start NOT MEASURED | **Supported (URLs documented)** |
 | Cost optimization via free tiers + budgets | GraphLimits, settings caps | zero-budget / quota tests | $ saved NOT MEASURED | **Supported (design); no $ claim** |
-| Replaced Streamlit with React research console | `frontend/**` | 47 vitest + build | UX study NOT MEASURED | **Supported (shipped UI)** |
-| Remote MCP tool access | `mcp-server/**` | 31 vitest | Inspector E2E NOT RECORDED | **Supported (deployed forwarder)** |
+| Replaced Streamlit with React research console | `frontend/**` | [Vitest and build](../TEST_INVENTORY.md) | UX study NOT MEASURED | **Supported (shipped UI)** |
+| Remote MCP tool access | `mcp-server/**` | [Worker tests](../TEST_INVENTORY.md) | Inspector E2E NOT RECORDED | **Supported (deployed forwarder)** |
 
 ---
 

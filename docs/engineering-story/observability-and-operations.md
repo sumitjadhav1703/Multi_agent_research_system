@@ -1,6 +1,12 @@
 # Observability and operations
 
-**Code:** `backend/app/observability/*` — PARTIALLY IMPLEMENTED · VERIFIED offline (`test_observability.py`, 12 tests)  
+## Diagnosing startup and latency
+
+Start with the process response. If storage access is authorized, distinguish initialization backoff, a database error and an unavailable consumer. Check [health.py](../../backend/app/api/v1/health.py) and [startup](../../backend/app/main.py) together. Avoid periodic readiness requests.
+
+For a latency report record the revision, environment, cold or warm state, request start, first persisted event, first client event and terminal time. Compare review wait separately from active time. Omit bearer tokens, topics and evidence text. Before enabling a tracing exporter, review [dependency exposure](../dependency-review.md).
+
+**Code:** `backend/app/observability/*` — PARTIALLY IMPLEMENTED · VERIFIED offline (`test_observability.py`)\
 **Deploy default:** `OTEL_TRACES_EXPORTER=none` in `render.yaml`  
 **Principle:** app must work without paid APM.
 
@@ -58,7 +64,7 @@ Spans should carry run id, node name, provider/model alias when known, latency, 
 
 1. Render + Neon dashboards (free tier history limited).  
 2. Structured logs drained optionally later.  
-3. Use `/health/live` to check process liveness without touching Neon. Readiness checks may wake the database. No scheduled keep-awake requests are configured.
+3. Use `/api/v1/health/live` to check process liveness without touching Neon. Readiness checks may wake the database. No scheduled keep-awake requests are configured.
 4. OTLP only when an endpoint is configured deliberately.
 
 Do not conflate observability spans with DeepEval quality scores.

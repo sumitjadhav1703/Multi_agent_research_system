@@ -1,5 +1,7 @@
 # Execution budget migration 0003
 
+**Operational boundary.** Confirm the [release safeguards](deployment-report.md) before database traffic, including readiness. Use `postgresql://` or `postgres://` for the PostgreSQL saver. A driver-qualified URL can work for SQLAlchemy while bypassing the durable checkpoint selection in [main.py](../backend/app/main.py). Liveness does not exercise either path.
+
 The first database-backed request runs [the migration runner](../backend/app/db/migrate.py). It applies [0003](../backend/migrations/0003_execution_budget.sql) once after 0002. Do not run the raw SQL a second time. The version marker and the schema changes commit together.
 
 | Column on research_jobs | Existing jobs | New jobs |
@@ -33,3 +35,9 @@ USE_MOCK_PROVIDER=true DATABASE_URL= QUEUE_CONSUMER_ENABLED=false \
 ```
 
 The tests use a throwaway loopback cluster and a temporary SQLite file. They seed the 0002 schema, force a failure after backfill, check that the added columns and marker rolled back, race two upgrade attempts, exercise an older insert and verify that reapplication preserves post-upgrade counters.
+
+### Evidence from a disposable server
+
+At `d68c4f3` the [durability test](../backend/tests/test_postgres_durability.py) started PostgreSQL 16.2 on loopback. It upgraded synthetic 0002 data. Two positive ledger entries of 2 and 3 yielded 5 attempts. Missing or negative entries could not lower the total. A forced statement failure rolled back the marker and columns. Two concurrent upgrades then applied the change once.
+
+After changing counters, the test restarted PostgreSQL with `pg_ctl` and reapplied migrations. It checked ownership, status, counters, the draft, event and ledger, plus a legacy insert with named columns. Separate checks exercised lease exclusion and checkpoint resume on a new connection. This covers a server restart and additive SQL compatibility. It does not establish production lock duration or exercise a full old-application rollback.

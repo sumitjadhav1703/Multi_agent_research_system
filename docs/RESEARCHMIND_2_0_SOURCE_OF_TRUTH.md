@@ -2,7 +2,13 @@
 
 > **Original plan (prepared 2026-11-07). Not a description of the current system.** This file is the spec the build started from; its body is written as a plan, and the product has since been built and deployed. Current state: [`README.md`](../README.md), [`IMPLEMENTATION_STATUS.md`](IMPLEMENTATION_STATUS.md), [`deployment-report.md`](deployment-report.md), [`ADR/`](ADR/).
 >
-> **Where the built system differs from this plan (checked 2026-11-10):**
+> **How to use this blueprint.** Preserve the original scope below. For implementation work follow the [code and test map](MAINTENANCE.md) and record changes in the [decision records](ADR/0001-approved-architecture.md). For release work follow the [deployment procedure](deployment-report.md).
+>
+> **Where the release branch differs from the plan**
+>
+> - **Lifecycle.** One enabled consumer starts with storage on demand. Liveness avoids database access. Readiness may run migrations, cleanup and queued work. There are no scheduled wakeups.
+> - **Durability.** [Migration 0003](migration-0003.md) preserves model attempts and active time across review. Expired runs disappear from reads after two days by default. A later eligible database visit triggers physical cleanup. Active work is exempt.
+> - **MCP.** The Worker validates and forwards six tools. FastAPI owns guest authorization, expiry, storage and quota. See [ADR 0006](ADR/0006-cloudflare-mcp.md).
 >
 > - **Paths:** backend entry is `backend/app/main.py` (uvicorn target `backend.app.main:app`, started by `infra/docker-entrypoint.sh`); `render.yaml` and `vercel.json` sit at the repo root (not `infra/`); the Worker config is `mcp-server/wrangler.jsonc` (not `wrangler.toml`); evals live in `evals/` (`cli.py`, `dataset/`, `fixtures/`, `judge.py`); V1 moved to `v1/`; migrations are `backend/migrations/*.sql`. Section 14 and 17.10 file lists are targets, not the layout.
 > - **Auth:** guest bearer token issued by `POST /api/v1/guest-identities` after Cloudflare Turnstile (token in an `Authorization` header, hash stored in Postgres). No GitHub OAuth, no cookie. MCP uses the same guest bearer; MCP OAuth is deferred (ADR 0006).
@@ -10,8 +16,8 @@
 > - **Tables:** `guest_identities`, `demo_entitlements`, `quota_guard`, `research_jobs`, `idempotency_keys`, `job_events`, `research_sources`, `evidence_passages`, `research_claims`, `research_reports`, `usage_ledger` (not `evidence_items` / `model_usage` / `usage_limits`).
 > - **Hosting:** console on Vercel (landing at `/`, console at `/app`), API on Render Free (Singapore), Neon Postgres, MCP Worker on Cloudflare; no Render static site.
 > - **Frontend:** no Tailwind or shadcn/ui; fetch-based SSE (`@microsoft/fetch-event-source`), React Router, TanStack Query, Recharts. Playwright is not in the test suites.
-> - **Providers:** the Meta Muse Spark last resort runs only when `META_LAST_RESORT_ENABLED=true`, a Meta key is set, and the model is on `FREE_MODEL_ALLOWLIST` (so the statement in section 0 that it is "not on the free allowlist" no longer holds for that case). Gemini was later removed from the defaults. The current production-only exception is documented in [ADR 0002](ADR/0002-provider-routing.md).
-> - **Limits as shipped:** `MAX_RUN_WALL_CLOCK_SECONDS=180` (plan said 5-8 minutes), `GLOBAL_MAX_ACTIVE_RUNS=1`, `GLOBAL_DAILY_RUN_CAP=3`, `MAX_MODEL_CALLS_PER_RUN=12`.
+> - **Providers.** Both ordinary routes must be free. Paid Meta requires production, explicit enablement, the approved allowlisted model and key, transient failures on both free routes and remaining budget. See [ADR 0002](ADR/0002-provider-routing.md).
+> - **Configured defaults.** `MAX_RUN_WALL_CLOCK_SECONDS=180` (plan said 5-8 minutes), `GLOBAL_MAX_ACTIVE_RUNS=1`, `GLOBAL_DAILY_RUN_CAP=3`, `MAX_MODEL_CALLS_PER_RUN=12`.
 > - **Evaluation:** only a fixture-based offline judge run (Meta Muse Spark) and deterministic checks are published; the V1 vs V2-A vs V2-B benchmark in section 9.5 was not measured.
 > - **Open items:** SSRF (section 11.2) is only partly mitigated (in-process IP dial, no egress proxy; R04); PDF parsing is not implemented.
 

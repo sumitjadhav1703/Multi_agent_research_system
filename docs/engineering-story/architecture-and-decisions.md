@@ -1,7 +1,7 @@
 # Architecture and technology decisions
 
 **Verification date for external docs:** 2026-11-08  
-**Last verified:** 2026-11-10 (branch `fix/audit-hardening`)  
+The hosting table records the original deployment. Runtime behavior below reflects the [reliability changes](../reliability-review.md).
 **Related ADRs:** [`../ADR/0001-approved-architecture.md`](../ADR/0001-approved-architecture.md) through [`0006`](../ADR/0006-cloudflare-mcp.md) (ADR 0005 streaming/hosting write-up is **missing** — numbering jumped to 0006).
 
 For every major choice: problem → selection → alternatives rejected → performance/cost/infra → limitations → status in this repo.
@@ -42,9 +42,9 @@ Typed request/response schemas and fail-closed settings (`ALLOW_PAID_MODELS`, al
 
 ### Async processing — PARTIALLY IMPLEMENTED
 
-FastAPI is async; the graph runner uses the sync graph API (`stream`) with a sync Postgres saver inside the lifespan consumer thread (`docs/IMPLEMENTATION_STATUS.md` M3). Full async end-to-end graph execution is **not** the current path.
+FastAPI is async; the graph runner uses the sync graph API (`stream`) with a sync Postgres saver inside the on-demand consumer thread (`docs/IMPLEMENTATION_STATUS.md` M3). Full async end-to-end graph execution is **not** the current path.
 
-### PostgreSQL (Neon) — IMPLEMENTED · VERIFIED (local) · live wired
+### PostgreSQL (Neon) — IMPLEMENTED · VERIFIED (local)
 
 | | |
 |---|---|
@@ -60,7 +60,7 @@ FastAPI is async; the graph runner uses the sync graph API (`stream`) with a syn
 
 ### PostgreSQL-backed queue — IMPLEMENTED · VERIFIED
 
-One lifespan `QueueConsumer` leases jobs with `FOR UPDATE SKIP LOCKED`. No separate worker service on Free. Alternative (Render Background Worker) rejected for student cost and Free plan constraints.
+The first database-backed request shares asynchronous initialization in `backend/app/main.py`. It applies migrations, prepares checkpoints and starts one `QueueConsumer` that leases jobs with `FOR UPDATE SKIP LOCKED`. An empty queue waits for a signal. Pending work and lease recovery can still set a wake time. Preserve this distinction in `test_lifespan_resilience.py` and `test_retention_consumer.py`. No separate worker service on Free. Alternative (Render Background Worker) rejected for student cost and Free plan constraints.
 
 ### SSE — IMPLEMENTED · VERIFIED
 
@@ -75,19 +75,19 @@ One lifespan `QueueConsumer` leases jobs with `FOR UPDATE SKIP LOCKED`. No separ
 | | |
 |---|---|
 | **Problem** | Unify providers (now Groq and OpenRouter, with NVIDIA NIM optional; Gemini/Mistral dropped 2026-11-11) behind role aliases with free-first failover and an owner-approved paid Meta last resort. |
-| **Why selected** | In-process Router; fallbacks; OpenAI-shaped API ([LiteLLM docs](https://docs.litellm.ai/), verified 2026-11-08). |
+| **Why selected** | In-process Router with an OpenAI-shaped API ([LiteLLM docs](https://docs.litellm.ai/), verified 2026-11-08). |
 | **Alternative: LiteLLM Proxy** | Separate gateway process with its own RAM/ops. |
 | **Rejected Proxy because** | Render Free has 512 MB RAM / 0.1 CPU; a second Python service competes with FastAPI + consumer. SDK Router lives inside the API. |
-| **Policy** | `num_retries=0` by default; ≤1 configured fallback hop; paid markers fail closed. |
+| **Policy** | Router retries and automatic fallbacks are disabled. `ModelClient` counts attempts and enforces one free fallback plus the separately gated production exception. |
 | **Evidence** | ADR 0002, `providers/router_factory.py`, `test_router_factory.py`, `test_model_client.py`. |
 
 ### Provider aliases & capability mapping — IMPLEMENTED (capability live matrix PARTIAL)
 
-Aliases: `rm-planner`, `rm-researcher`, `rm-verifier`, `rm-writer`, `rm-eval-judge`. Tool-calling / structured-output per provider remain **unverified** for all allowlisted models; graph uses JSON text parse instead of requiring JSON mode (ADR 0003).
+Aliases: `rm-planner`, `rm-researcher`, `rm-verifier`, `rm-writer`, `rm-eval-judge`. Groq GPT-OSS deployments receive a strict response schema for extraction and verification. All routes still pass through local JSON checks. Hosted schema acceptance remains unverified. See [routing](provider-routing-and-failover.md).
 
-### Token budgets — IMPLEMENTED (server-side caps)
+### Attempt and active-time budgets — IMPLEMENTED (server-side caps)
 
-`MAX_MODEL_CALLS_PER_RUN`, `MAX_RUN_WALL_CLOCK_SECONDS`, graph `max_model_calls=12`. Estimated USD cost is a **list-price** string when tokens/search are measured (`backend/app/cost_estimate.py`); stays **null**/UI unknown when unmeasured — never coerced to fake zero.
+`MAX_MODEL_CALLS_PER_RUN`, `MAX_RUN_WALL_CLOCK_SECONDS`, graph `max_model_calls=12`. [Migration 0003](../migration-0003.md) persists attempts and active time across review and recovery. Paused review time is excluded. Estimated USD cost is a **list-price** string when tokens/search are measured (`backend/app/cost_estimate.py`); stays **null**/UI unknown when unmeasured — never coerced to fake zero.
 
 ---
 
@@ -99,7 +99,7 @@ Aliases: `rm-planner`, `rm-researcher`, `rm-verifier`, `rm-writer`, `rm-eval-jud
 | Tavily search | IMPLEMENTED · VERIFIED (offline mocks) | Client in `research/retrieval.py`; V2 caps results at 3 (V1 used 5) |
 | Multi-source extract ≤6 | IMPLEMENTED · VERIFIED | vs V1’s one reader scrape |
 | Structured evidence passages | IMPLEMENTED · VERIFIED | `research/evidence.py` |
-| Claim verification (passage overlap) | IMPLEMENTED · VERIFIED | “evidence assessed,” not absolute fact-check |
+| Claim verification (verbatim quote and claim checks) | IMPLEMENTED · VERIFIED | “evidence assessed,” not absolute fact-check |
 | Contradiction detection | IMPLEMENTED · VERIFIED | graph tests cover contradictions |
 | PDF extraction | DEFERRED | `pdf_enabled=False` |
 | Hybrid BM25 / embeddings / RRF / pgvector | DEFERRED | Not needed for per-run evidence store |
@@ -112,7 +112,7 @@ Aliases: `rm-planner`, `rm-researcher`, `rm-verifier`, `rm-writer`, `rm-eval-jud
 
 Selected as primary LLM-app eval framework (SoT). Pin `deepeval==4.3.3` in `evals/requirements.txt` only — the judge is **not** installed in CI or the backend venv. Judge gated by `RM_EVAL_JUDGE=1` + `--confirm-offline`. Judge scores exist only for hand-built fixtures (2026-11-09, Meta Muse); V1/V2 scores **NOT MEASURED**. RAGAS explicitly not primary.
 
-Deterministic Python checks for fixtures: IMPLEMENTED · VERIFIED (`evals/checks.py`, 15 eval unit tests; CI runs them plus the deterministic self-check).
+Deterministic Python checks for fixtures: IMPLEMENTED · VERIFIED (`evals/checks.py` and the [evaluation controls](evaluation-strategy.md)).
 
 ---
 
@@ -143,10 +143,10 @@ Cloudflare Worker + Streamable HTTP-style MCP surface: IMPLEMENTED · VERIFIED �
 
 | Choice | Status | Why |
 |---|---|---|
-| Render Free Docker API (Singapore) | IMPLEMENTED (live) | Python Docker, public URL, student cost |
-| Neon Free (Singapore) | IMPLEMENTED (live) | Durable Postgres without 30-day Render free DB expiry |
-| Vercel Hobby console (`sin1`) | IMPLEMENTED (live) | Static SPA |
-| Cloudflare Workers Free MCP | IMPLEMENTED (live) | Thin forwarder; 100k req/day, 10 ms CPU ([CF limits](https://developers.cloudflare.com/workers/platform/limits/), verified 2026-11-08) |
+| Render Free Docker API (Singapore) | Previous deployment | Python Docker, public URL, student cost |
+| Neon Free (Singapore) | Previous deployment | Durable Postgres without 30-day Render free DB expiry |
+| Vercel Hobby console (`sin1`) | Previous deployment | Static SPA |
+| Cloudflare Workers Free MCP | Previous deployment | Thin forwarder; 100k req/day, 10 ms CPU ([CF limits](https://developers.cloudflare.com/workers/platform/limits/), verified 2026-11-08) |
 | Docker | IMPLEMENTED | Portable API image (built in CI, no push); `WEB_CONCURRENCY=1` enforced |
 
 ### Platform alternatives considered

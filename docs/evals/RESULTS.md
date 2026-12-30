@@ -1,11 +1,19 @@
 # Evaluation results
 
-**Run date of this file:** 2026-11-09  
+## Release checks at `d68c4f3`
+
+The [deterministic command](DATASET_CARD.md) matched 45 synthetic fixtures across 32 cases with zero mismatches and zero unlabeled issues. The separate [graph comparison](../review-followup.md) used 15 scripted scenarios. Correctly supported claims increased from 5 to 8, false support dropped from 2 to 0, simulated searches fell from 23 to 20 and model attempts fell from 76 to 67. Local median time increased in that comparison. These inputs cannot establish hosted speed or live answer quality.
+
+The [published summary](published-summary.json) still represents the original 20 hand-built fixtures. Keep the API, console and Worker on the same snapshot. Do not replace it with deterministic results.
+
+## Historical judge run
+
+**Judge date:** 2026-11-09\
 **Dataset:** `golden-v0.1` (32 questions). See `evals/DATASET_CARD.md`.  
 **Systems compared:** none. V1, V2-A, and V2-B have not been run on this set.  
 **Frozen source snapshot:** no. `snapshot_status` remains `not_frozen`.
 
-## LLM-judge metrics (Meta Model API — current)
+## LLM-judge metrics (Meta Model API — historical)
 
 Offline DeepEval scored the **20 hand-built fixture runs** (`system: fixture`) with Meta Model API Muse Spark **contributor** via LiteLLM. This is **not** a V1 versus V2 research-system table. Means exclude skipped/null rows. A null is not a zero. Contributor tier may allow Meta training on prompts; fixtures are synthetic.
 

@@ -1,8 +1,12 @@
 # Provider gateway vs remote MCP integration
 
-**MCP Worker:** `mcp-server/` — IMPLEMENTED · VERIFIED (31 unit tests) · deployed  
+## Changing a tool safely
+
+Match the [Worker tool contract](../../mcp-server/README.md) with [API reads](../../backend/app/api/v1/mcp_reads.py). Request only the artifacts the tool returns. Preserve null drafts and owner filtering. Test redirect rejection, timeouts, response size and redaction in the forwarder. Retrying a timed-out create requires the same key and topic. Keep model dispatch and all durable quota decisions in the API.
+
+**MCP Worker:** `mcp-server/` — [verified offline](../TEST_INVENTORY.md)\
 **ADR:** [`../ADR/0006-cloudflare-mcp.md`](../ADR/0006-cloudflare-mcp.md)  
-**Live:** https://researchmind-mcp.jadhavsumit534.workers.dev  
+**Previous deployment:** https://researchmind-mcp.jadhavsumit534.workers.dev\
 **API base:** Singapore Render API  
 
 **Doc check:** Cloudflare Workers limits ([developers.cloudflare.com/workers/platform/limits](https://developers.cloudflare.com/workers/platform/limits/)), 2026-11-08.
@@ -84,7 +88,7 @@ Read tools are owner-scoped via the same guest bearer the console uses. Create i
 
 | Check | Status |
 |---|---|
-| Vitest unit tests (auth, forward, server) | VERIFIED 31 tests (CI `mcp` job) |
+| Vitest unit tests (auth, forward, server) | See the [Worker suite](../TEST_INVENTORY.md) in CI |
 | Wrangler dry-run | Documented in status |
 | MCP Inspector end-to-end | **NOT RECORDED** as run |
 | Live workers.dev deploy | Documented in `deployment-report.md`; GitHub Action deploys on push to `main` under `mcp-server/**` |
@@ -94,10 +98,12 @@ Read tools are owner-scoped via the same guest bearer the console uses. Create i
 
 ## How external AI clients use ResearchMind
 
-1. Obtain a guest identity from the API (Turnstile-gated when configured).  
+For local checks use a mock API and synthetic guests. Hosted runs require [cost and scope approval](../deployment-report.md).
+
+1. Obtain a guest identity from the API through Turnstile.
 2. Pass the bearer to the MCP Worker.  
-3. Call read tools freely within edge/API limits.  
-4. Call `create_research_run` sparingly — it consumes the demo entitlement.  
+3. Use bounded reads. An API read can wake storage.
+4. Use one idempotency key per intended creation. Each new run consumes an entitlement.
 5. Poll/get run and report tools; do not expect the Worker to stream LangGraph internals.
 
 ---

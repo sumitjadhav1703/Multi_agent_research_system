@@ -1,5 +1,11 @@
 # Research pipeline and agent architecture
 
+## Before editing a graph edge
+
+Trace the branch in [builder.py](../../backend/app/graph/builder.py) and its state updates in [nodes.py](../../backend/app/graph/nodes.py). Keep search and fetch bounded. A failed extraction leaves claims empty. Preserve the warning code and evidence so the console can explain the gap. Check the one follow-up limit, the review interrupt and the revision limit.
+
+Run the [graph controls](../review-followup.md) plus `test_graph_workflow` and `test_incremental_review`. Verify that a resumed job retains active time and model reservations even when its lease attempt count resets.
+
 **Status of graph code:** IMPLEMENTED · VERIFIED (`backend/tests/test_graph_workflow.py`)  
 **ADR:** [`../ADR/0003-langgraph-evidence-graph.md`](../ADR/0003-langgraph-evidence-graph.md)  
 **Limits:** `backend/app/graph/limits.py` `GraphLimits`

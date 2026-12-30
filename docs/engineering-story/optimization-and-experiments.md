@@ -1,5 +1,11 @@
 # Optimization and experiments register
 
+## Completed offline comparison
+
+For the [15 scripted controls](../review-followup.md), the revised graph used 20 simulated searches and 67 model attempts, down from 23 and 76. Correct support rose from 5 to 8 and false support fell from 2 to 0. Median local time rose from 44.75 ms to 51.40 ms. The experiment supports a reduction in simulated requests. Hosted latency and savings remain unknown.
+
+For the next comparison, save `python -m evals.graph_quality` output for each revision in the same environment. Keep test inputs, concurrency and warm-up consistent. Report failures as well as medians. The proposed live experiments below require separate approval.
+
 **Rule:** no experiment is “successful” without measured results. Most entries are **PLANNED** or **RUNNING (code shipped, metrics pending)**.
 
 ---

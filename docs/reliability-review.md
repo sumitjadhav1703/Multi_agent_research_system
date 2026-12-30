@@ -1,5 +1,7 @@
 # ResearchMind reliability review
 
+**First-pass evidence.** Preserve the counts below for comparison. For a new change, use the [maintenance guide](MAINTENANCE.md), [current reference counts](TEST_INVENTORY.md) and [restart test](migration-0003.md). The initial dependency scan predates the [coordinated lock update](dependency-review.md).
+
 This review covers the local changes since `4bd3524`. V1 stays frozen. The changes retain the existing single-worker architecture, guest quota, evidence workflow and human approval step. No hosted service was changed.
 
 The [follow-up report](review-followup.md) records later evidence, streaming and dependency changes. The measurements below refer to the first pass.

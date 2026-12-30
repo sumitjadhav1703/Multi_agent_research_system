@@ -1,6 +1,6 @@
 # ResearchMind reliability and evidence review
 
-Both supplied reviews describe revision `4bd3524`. The starting point for this follow-up includes the uncommitted [first reliability pass](reliability-review.md). Its 246 passing backend tests and other checks provide the local baseline. The original published judge scores are frozen.
+Both supplied reviews describe revision `4bd3524`. This record combines the review findings and builds on the [first reliability pass](reliability-review.md), consolidated in `d771f10`. The [release record](IMPLEMENTATION_STATUS.md) includes subsequent restart coverage. Its 246 passing backend tests and other checks provide the local baseline. The original published judge scores are frozen.
 
 ## Implementation plan and gates
 
@@ -73,9 +73,9 @@ Keep the single worker. Check the open advisories and migration recovery point. 
 
 | Scope | Command or procedure | Result |
 | --- | --- | --- |
-| Python 3.13 matrix | `REQUIRE_POSTGRES_TESTS=1 PYTHON=$PWD/.venv/bin/python V1_PYTHON=/workspace/v1env/bin/python bash scripts/run_offline_suites.sh` with local PostgreSQL server tools on PATH | 16 frozen V1 and 257 backend tests passed. The evaluator passed 25 of 26 and skipped the optional DeepEval constructor. All 45 deterministic fixtures across 32 cases matched. |
+| Python 3.13 matrix | `REQUIRE_POSTGRES_TESTS=1 PYTHON=$PWD/.venv/bin/python V1_PYTHON=$PWD/v1/.venv/bin/python bash scripts/run_offline_suites.sh` with local PostgreSQL server tools on PATH | 16 frozen V1 and 257 backend tests passed. The evaluator passed 25 of 26 and skipped the optional DeepEval constructor. All 45 deterministic fixtures across 32 cases matched. |
 | Optional evaluator | `python -m unittest discover -s evals/tests -v` in the separate judge environment with telemetry and dotenv disabled | 25 passed including the dry-run constructor. The graph test requires the backend packages and ran in the main matrix. No scoring took place. |
-| Graph controls | `python -m evals.graph_quality --baseline ../quality-baseline.json` using the saved pre-change run | 15 reached review, no new false support. See the comparisons above. |
+| Graph controls | `python -m evals.graph_quality` for a fresh run. The original comparison used `--baseline` with a separate pre-change JSON file outside Git. | 15 reached review, no new false support. See the comparisons above. |
 | API image | Docker build with a temporary local wheel mount and networking disabled, then a network-disabled container with SQLite and mock providers | Liveness returned 200 without creating a database. Readiness returned 200 with all three migration records and a live consumer. The published evaluation file was present. The checked-in Dockerfile was unchanged. |
 | Console | `npm run lint`, `npm run typecheck`, `npm test -- --testTimeout=20000`, `npm run build`, `npm audit --audit-level=low` | All 59 tests passed. Lint, types and build passed. Zero audit findings. A command-only timeout accommodated the shared environment. |
 | Browser | Chromium and Playwright using the built console and local fixture responses at 390 and 1280 pixels | Incomplete assessment warning, numbered source link, evidence navigation and page width passed at both sizes. |

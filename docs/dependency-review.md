@@ -6,10 +6,23 @@ The backend and optional evaluator use separate Python 3.13 environments. The ba
 
 After the Soup Sieve change, the backend scan reported 49 rows, including repeated advisory IDs. After the coordinated update it reported nine rows for five distinct package and advisory pairs. These results describe the local scan at review time. They do not establish which application paths are affected. The audit still exits with status 1.
 
-| Installed dependency | Remaining IDs | Decision |
+## Release decision at `d68c4f3`
+
+**Hold public deployment** until the critical serialization risk is fixed, the affected paths are demonstrably isolated, or the owner explicitly accepts the residual risk. Re-run the audit when changing pins. Ratings describe library severity. Reachability depends on which integrations execute.
+
+| Advisory | Severity | Exposure and mitigation |
 | --- | --- | --- |
-| langgraph-sdk 0.3.15 | PYSEC-2026-4240 | The scanner names 0.4.4 as a fix. The installed LangGraph 1.1.10 requires a version below 0.4.0. Keep the resolver constraint and test a coordinated LangGraph upgrade separately, including old checkpoint resumption, interrupts and custom event delivery. |
-| orjson 3.13.0 | PYSEC-2026-4403, 4404, 4405 and 4406 | The scanner supplied no fixed version. Retain the pin, limit external input, and review a patched release when available. An older version with overlapping advisories would leave outstanding risk. |
+| [PYSEC-2026-4240](https://osv.dev/vulnerability/PYSEC-2026-4240) | High 7.6 | LangGraph SDK 0.3.15 can ignore the action filter on custom resource authorization decorators. ResearchMind uses FastAPI guest credentials and database ownership checks. No such decorators were found. Keep the SDK's custom auth out of this path. Upgrade to at least 0.4.4 with a compatible LangGraph and retest checkpoint resumption. The current LangGraph 1.1.10 requires SDK below 0.4.0. |
+| [PYSEC-2026-4403](https://github.com/advisories/GHSA-8w9h-qcf8-jg86) | High 8.2 | orjson decoding can misassign fields, with potential authorization consequences. No application use of this decoder was found. Retain standard JSON handling and explicit ownership checks. Review remote SDK and tracing clients before enabling them. |
+| [PYSEC-2026-4404](https://github.com/advisories/GHSA-gxwc-9pfr-x84p) | High 8.4 | Compact serialization can corrupt memory, expose data or terminate a worker. Do not pass externally influenced mixed lists to the affected serializer. Review transitive serialization and isolate or replace the affected path. |
+| [PYSEC-2026-4405](https://github.com/advisories/GHSA-xx49-6mph-j9xm) | Moderate 6.8 | Decoding a released memory view risks data disclosure or a crash. No such use was identified. Use owned bytes and the standard decoder at trust boundaries. |
+| [PYSEC-2026-4406](https://github.com/advisories/GHSA-x24x-6cph-g679) | Critical 9.8 | Compact serialization of nested arrays can corrupt memory. Avoid orjson for user, page, tool and model content. Treat unverified production serialization paths as a release blocker. Input length limits alone cannot establish safety. |
+
+The lock includes orjson 3.13.0 through the PostgreSQL checkpoint package, SDK and LangSmith. No fixed release was identified by the scanner for these four advisories. No direct application calls were found. The installed LangSmith client references the serializer and the remote SDK uses the decoder. The application runs local graphs and stores checkpoints in PostgreSQL. A dependency declaration does not prove execution. Restrict tracing and remote integration paths and prefer a fixed dependency set before public rollout. An unverified path still requires an explicit security decision. This review involved no exploitation or production traffic.
+
+A local profiler with a positive control observed zero `orjson.loads` or `orjson.dumps` calls during mocked PostgreSQL checkpoint resume and loopback SSE through revision. These two paths leave live provider integrations and production tracing unverified.
+
+## Recheck the lock
 
 Run the following checks from the repository root with the backend environment activated. Use a separate environment for the audit tool if necessary.
 

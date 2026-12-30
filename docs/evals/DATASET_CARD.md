@@ -1,5 +1,11 @@
 # Evaluation commands and metric labels
 
+## Choose a check
+
+- For [dataset edits](../../evals/DATASET_CARD.md) use `python -m evals.cli deterministic`. A deliberately bad fixture should return its expected failure code. Check mismatches and unlabeled issues.
+- For graph edits run `python -m evals.graph_quality` separately. Compare correct support, false support, searches and model attempts with the [scripted baseline](../review-followup.md).
+- For a paid judge run, obtain separate authorization first. The offline flag does not prevent a network call. Keep [results](RESULTS.md) and [failure notes](failure-analysis.md) tied to their inputs.
+
 Dataset contents, review limits, and the expansion TODO are in `evals/DATASET_CARD.md`. This file is how to run the checks and how to read the two kinds of result.
 
 **Dataset:** `golden-v0.1`, 32 author-reviewed questions, no frozen page snapshot, no independent second review.  

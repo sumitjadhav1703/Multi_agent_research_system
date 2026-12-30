@@ -1,5 +1,11 @@
 # Security and abuse prevention
 
+## Current release checks
+
+- Check ownership and expiry on snapshots, replay, review, cancellation and MCP reads. A hidden run should not reveal whether another guest owns it. Verify stale reviews and active work separately.
+- Keep cleanup request-driven and bounded. Recheck daily accounting after old rows are removed. Verify reservations across retries and review with [0003](../migration-0003.md).
+- Review [transitive Python dependencies](../dependency-review.md) before rollout or tracing changes. A passing application suite leaves the security decision open. In-process URL checks still leave [R04](../RISK_REGISTER.md) open.
+
 **Risk register:** [`../RISK_REGISTER.md`](../RISK_REGISTER.md)  
 **M3 review:** PASS WITH CONDITIONS (SSRF left open)  
 **Code owners:** `backend/app/jobs/quota.py`, `turnstile.py`, `research/fetch.py`, `security/egress_fetch.py`, CORS/settings validators, MCP auth
@@ -72,7 +78,7 @@ Clearing storage or using another browser + passing Turnstile again creates a **
 
 ### Exhausted quota behavior
 
-API returns a clear error; prior runs remain readable for the same owner. Frontend Usage page shows allowance. No silent bypass via refresh/parallel POST (idempotency + row locks).
+API returns a clear error; unexpired prior runs remain readable for the same owner. Frontend Usage page shows allowance. No silent bypass via refresh/parallel POST (idempotency + row locks).
 
 Refunds: only if failure occurs before `provider_work_started` is committed. Cancel after work starts still consumes entitlement.
 

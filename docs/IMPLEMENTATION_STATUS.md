@@ -1,5 +1,15 @@
 # ResearchMind 2.0 — Implementation Status
 
+## Reliability release change record
+
+| Revision | Change and reason | Verification |
+| --- | --- | --- |
+| [d771f10](https://github.com/sumitjadhav1703/Multi_agent_research_system/commit/d771f10cbae24b2e6ee7214232cf2dfb951747b9) | Replaced idle database polling with request-driven startup and cleanup. Persisted execution budgets, tightened fallback rules, streamed in-progress events and improved evidence checks, console recovery and Worker reads. | [Review evidence](review-followup.md), [dependency findings](dependency-review.md) and [file-by-file diff](https://github.com/sumitjadhav1703/Multi_agent_research_system/compare/4bd3524...d771f10) |
+| [d68c4f3](https://github.com/sumitjadhav1703/Multi_agent_research_system/commit/d68c4f35f07e6933f970070afd5fc757de5ab483) | Extended the existing [PostgreSQL test](../backend/tests/test_postgres_durability.py) to restart the server and verify legacy drafts, events, usage and counters. No runtime change. | [Push](https://github.com/sumitjadhav1703/Multi_agent_research_system/actions/runs/52587912131) and [PR](https://github.com/sumitjadhav1703/Multi_agent_research_system/actions/runs/52587976846) each passed six jobs. See [test counts](TEST_INVENTORY.md). |
+| Documentation follow-up | Added the [maintenance guide](MAINTENANCE.md), corrected setup instructions and separated historical evidence from release procedures. | Check the current [draft PR results](https://github.com/sumitjadhav1703/Multi_agent_research_system/pull/20/checks) before release. |
+
+**Release decision at preflight** — Hold for dependency review, recovery safeguards and explicit approval. See the [deployment plan](deployment-report.md). No production timings or deployed versions were verified for these commits.
+
 ## Current repository behavior
 
 The changes below describe the code in this checkout. Hosted behavior still needs verification after deployment.

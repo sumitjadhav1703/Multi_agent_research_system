@@ -1,6 +1,6 @@
 # ADR 0006 — Remote MCP on a thin Cloudflare Worker
 
-- **Status:** Accepted for Milestone 6 implementation, pending parent review
+- **Status:** Accepted for Milestone 6 implementation. Updated for the reliability release.
 - **Date:** 2026-11-07
 - **Related:** ADR 0001 decision 8, source-of-truth §4, implementation plan Milestone 6
 
@@ -18,14 +18,16 @@ ADR 0001 reserved `0005` for hosting choices at Milestone 7. This record is 0006
 
 5. **Failure and retries.** The Worker does not retry `create_research_run`. A timeout after the API has committed does not roll the job back and does not start a second graph. The client retries with the same `idempotency_key`, and the API returns the existing run. A Worker exception cannot write job rows except through that API.
 
-6. **Edge limits.** Create and read tools have separate in-isolate counters (3 and 20 per 60 seconds per token hash). They are not a global quota. Reads do not consume the one-use entitlement. Evaluation summary is the checked-in “not measured” note. It requires a valid guest token and it does not launch DeepEval.
+6. **Edge limits.** Create and read tools have separate in-isolate counters (3 and 20 per 60 seconds per token hash). They are not a global quota. Reads do not consume the one-use entitlement. The evaluation summary returns the [published synthetic fixture results](../evals/RESULTS.md). It requires a valid guest token and it does not launch DeepEval.
 
-7. **Deploy.** Milestone 6 stops before `wrangler deploy`. A dry run, when it succeeds, only checks packaging. No `workers.dev` URL is claimed.
+7. **Deploy.** The [deploy workflow](../../.github/workflows/deploy-mcp-worker.yml) watches the Worker directory and its workflow on `main`. A dry run checks packaging only. No scheduled handler is required.
 
 ## Consequences
 
 - Inspector and other clients that accept a static bearer can call the six tools against a running API. OAuth-only clients cannot, until the authorization server exists.
 - An isolate restart clears the edge counters. Two isolates can both forward a create; Postgres still applies the one-use and global gates.
-- An external start can still be repeated when the client changes idempotency keys or when the API committed and the client never saw the body and then uses a new key. That limitation already belongs to the API. The Worker does not add a second writer.
 
-**Update (2026-11-10):** The Worker is deployed (`researchmind-mcp`, GitHub Action on push to `main` under `mcp-server/**`). The scheduled keep-awake trigger introduced then has since been removed. `get_evaluation_summary` returns the published offline snapshot (`docs/evals/published-summary.json`: a fixture-only judge run, not a V1 versus V2 comparison), not a "not measured" note. OAuth discovery is still not shipped. The Worker suite has 31 tests.
+- Reuse the key and topic on an ambiguous timeout. Changing keys can produce a quota conflict. Redirects are refused and upstream responses are bounded and redacted.
+- A read does not create a research job. It can still initialize the API database and trigger due retention work. Leave scheduled wakeups disabled.
+
+See the [Worker guide](../../mcp-server/README.md) for current limits and [test inventory](../TEST_INVENTORY.md) for verification. OAuth discovery remains deferred.

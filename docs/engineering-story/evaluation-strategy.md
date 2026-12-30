@@ -1,5 +1,9 @@
 # Evaluation strategy
 
+## Interpreting a change
+
+Run the [deterministic checks](../evals/DATASET_CARD.md) to verify fixture labels and coverage. Use the [graph controls](../review-followup.md) to detect regressions in extraction and verification. Neither command invokes the judge. Compare support errors and simulated calls separately. Preserve the [published snapshot](../evals/published-summary.json) when changing graph code.
+
 **Primary framework:** DeepEval (selected in SoT) — **do not replace with RAGAS**  
 **Harness:** `evals/` · pin `deepeval==4.3.3` in `evals/requirements.txt` only  
 **Results file:** [`../evals/RESULTS.md`](../evals/RESULTS.md) — judge scores exist for the 20 fixtures only; V1/V2 scores **NOT MEASURED**  

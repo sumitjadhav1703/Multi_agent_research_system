@@ -1,5 +1,15 @@
 # Bottleneck analysis (V1 → V2)
 
+## Reliability regressions to watch
+
+| Symptom | First place to check | Regression test in `backend/tests/` |
+|---|---|---|
+| SQL traffic with an empty queue | `jobs/consumer.py` and request-driven cleanup in `jobs/retention.py` | `test_retention_consumer.py` |
+| Both workers download the same URL | Shared fetch state in `graph/context.py` | `test_reliability.py` |
+| Progress appears only after a slow operation | Custom graph events and `jobs/persist.py` | `test_incremental_review.py` |
+
+Read the [local measurements](benchmarking-and-performance.md) before estimating hosting or latency effects.
+
 Every row is grounded in V1 source under `v1/` unless marked otherwise. No invented bottlenecks.
 
 **V1 freeze:** tag `v1-baseline` @ `f1881b9` · baseline doc [`../BASELINE_REPORT.md`](../BASELINE_REPORT.md)
@@ -16,13 +26,13 @@ Every row is grounded in V1 source under `v1/` unless marked otherwise. No inven
 | 4 | Limited HTML extract | 1 MB body, 6k text; strip chrome | Safety/cost | `v1/tools.py` `scrape_url` | Truncated pages | Keep bounds; passages ≤500 chars | Incomplete long docs | **PARTIALLY** (bounds kept) |
 | 5 | No PDF support | Non-HTML Content-Type rejected | No PDF deps | `v1/tools.py`; `v1/requirements.in` | Academic PDFs unusable | Optional PDF later | CPU/RAM on Free | **DEFERRED** (`pdf_enabled=False`) |
 | 6 | No structured evidence | Writer sees free text blobs | No schema | `v1/pipeline.py` return keys | Weak citations | Passages + claims tables | Schema complexity | **IMPLEMENTED** |
-| 7 | No claim-level verify | Critic is prose review | Same LLM, no passage IDs | `v1/agents.py` critic prompt | False confidence | Overlap + citation checks | Misses paraphrase support | **IMPLEMENTED** (assessed, not absolute) |
+| 7 | No claim-level verify | Critic is prose review | Same LLM, no passage IDs | `v1/agents.py` critic prompt | False confidence | Verbatim quote, claim and citation checks | Misses paraphrase support | **IMPLEMENTED** (assessed, not absolute) |
 | 8 | Critic = same model | One `build_llm` | Single Groq path | `v1/agents.py` `build_llm` | Correlated errors | Role aliases + free fallbacks | Multi-key ops | **IMPLEMENTED** |
 | 9 | No quality benchmarks | No golden set in V1 | Scope | Absent under V1 | Cannot prove improvement | DeepEval + fixtures | Eval cost | **PARTIALLY** (harness + fixture-only judge run; V1/V2 scores NOT MEASURED) |
 | 10 | In-memory state | `session_state` / dict | Streamlit model | `v1/app.py` (`st.session_state`) | Restart/session loss | Neon jobs + checkpoints | DB dependency | **IMPLEMENTED** (V2) |
 | 11 | Interrupted jobs lost | No durable queue | No Postgres | Absence in V1 | Demo fragility | Lease + consumer | At-least-once LLM | **IMPLEMENTED** |
 | 12 | Shared provider rate limits | One Groq model; `max_retries=0` | Free-tier + UI owns pause | `v1/agents.py`; `PipelinePaused` | User cooldown UX | Multi-provider allowlist failover | Production Meta exception may incur cost | **IMPLEMENTED** (partial live verify) |
-| 13 | No global inference budgets | Unlimited starts if keys present | No server quota | V1 `v1/app.py` | Abuse / bill risk | One-use guest + daily/active caps | Cookie ≠ human | **IMPLEMENTED** (V2) |
+| 13 | No global inference budgets | Unlimited starts if keys present | No server quota | V1 `v1/app.py` | Abuse / bill risk | One-use guest + daily/active caps | Guest token identifies a session | **IMPLEMENTED** (V2) |
 | 14 | No multi-user quota coord | Single browser session | No identity store | V1 | Cannot host public demo safely | `guest_identities` + Turnstile | Privacy/UX friction | **IMPLEMENTED** |
 | 15 | No persistent job mgmt | Sync script in Streamlit | Architecture | `v1/app.py` run path | Blocks UI; no replay | REST 202 + job row + SSE | More moving parts | **IMPLEMENTED** |
 | 16 | Streamlit UX limits | One-page tabs | Product choice | `v1/app.py` | Not a research workspace | React six-screen console | Frontend maintenance | **IMPLEMENTED** |

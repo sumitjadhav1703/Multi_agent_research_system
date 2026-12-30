@@ -1,6 +1,6 @@
 # Deployment and infrastructure
 
-**Deployment is definition-of-done** for ResearchMind 2.0 (SoT).  
+The original deployment demonstrates the topology. Verify every new release independently.
 **Live Singapore profile:** documented in [`../deployment-report.md`](../deployment-report.md)  
 **Artifacts:** `Dockerfile`, `infra/docker-entrypoint.sh`, `render.yaml`, `vercel.json`, `mcp-server/wrangler.jsonc`, `.github/workflows/` (`tests.yml`, `deploy-mcp-worker.yml`, `keep-api-awake.yml`)  
 **External doc check:** Render / Neon / Cloudflare / Vercel — 2026-11-08
@@ -118,28 +118,20 @@ Do not pick a host only because marketing says “free.” Render Free sleep and
 
 | Profile | Config |
 |---|---|
-| **A — zero-cost prototype** | Render Free + Neon Free + Vercel Hobby + CF Free + free models + mock optional |
-| **B — interview reliability** | Same topology; consider paid Render to avoid sleep; pre-warm URL; verified live models; Turnstile on |
+| **A — free-tier targets** | Render Free + Neon Free + Vercel Hobby + CF Free + free role models with a gated production Meta exception |
+| **B — interview reliability** | Same topology with Turnstile and verified routes. Allow time for a cold start. |
 
 Cold start, RSS, and hosted p95 remain **NOT MEASURED**.
 
 ---
 
-## Deployment checklist / smoke test
+## Deployment checklist
 
-1. `GET /api/v1/health/live` → 200  
-2. `GET /api/v1/health/ready` → database ok  
-3. Console loads; no provider keys in JS bundle  
-4. Guest + Turnstile (if configured)  
-5. One short run → 202 → SSE events  
-6. Refresh → replay  
-7. Second run same guest → quota error  
-8. MCP read tool with bearer (optional)  
-9. Record URLs, region, plan, and any **measured** cold-start in deployment-report  
+Use the [release procedure](../deployment-report.md) for approvals, rollback and version checks. A merge to `main` can deploy all three services. Record each version once and watch for duplicate Worker triggers.
 
-Secrets stay in host dashboards — never in git.
+Separate process health from storage health. `GET /api/v1/health/live` avoids database access. A first request to `/api/v1/health/ready` can apply [0003](../migration-0003.md), start queued work and clean expired data. Make the recovery decision before exposing the new version to traffic.
 
----
+For an approved smoke test, establish the cost boundary before creating a guest run. Test duplicate submissions and quota exhaustion with synthetic identities offline. Keep credentials in the appropriate host dashboards.
 
 ## Deployment risks
 
@@ -148,6 +140,6 @@ Secrets stay in host dashboards — never in git.
 | Render sleep | No scheduled keep-awake pings. Expect a cold start. Use liveness for process checks and readiness only when a database wake is intended. |
 | Neon scale-to-zero + Render wake | Compounded latency — NOT MEASURED |
 | Single Uvicorn worker | Simplicity; no HA |
-| Free provider churn (OpenRouter/NVIDIA limits) | Live smoke before demos; swap models by env |
+| Free provider churn (OpenRouter/NVIDIA limits) | Recheck availability and billing before an authorized demo |
 | SSRF residual | Risk register; no “secure egress” claim |
 | Docs drift (M7 “not deployed” vs live URLs) | Prefer deployment-report + status gate header |

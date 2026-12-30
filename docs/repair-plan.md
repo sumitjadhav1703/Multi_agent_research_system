@@ -1,5 +1,7 @@
 # Reliability and interface repair
 
+For current console changes start at [frontend/src](../frontend/src/) and use the [frontend guide](engineering-story/frontend-and-user-experience.md). For backend behavior use the [maintenance guide](MAINTENANCE.md). Preserve this plan as the rationale for the earlier design.
+
 > **Historical V1 plan.** It describes the Streamlit repair done before V2. V1 now lives in `v1/` and is a frozen, undeployed baseline (see [`v1/README.md`](../v1/README.md)).
 
 Keep the existing Streamlit application, four research stages, Groq model, and

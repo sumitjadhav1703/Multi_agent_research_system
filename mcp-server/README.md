@@ -2,7 +2,7 @@
 
 Thin Cloudflare Worker. It speaks stateless Streamable HTTP MCP and forwards six tools to the FastAPI research API. It does not run LangGraph, search the web, call model providers, or store jobs.
 
-Live at https://researchmind-mcp.jadhavsumit534.workers.dev (MCP endpoint `/mcp`). Config: `wrangler.jsonc`; deploys via GitHub Actions on push to `main` (see Auto-deploy below).
+Live at https://researchmind-mcp.jadhavsumit534.workers.dev (MCP endpoint `/mcp`). Config: `wrangler.jsonc`; deploys via GitHub Actions on push to `main` (see [deployment](#deployment)).
 
 The API wakes on demand. The Worker has no scheduled handler or cron. If the API is starting, retry a timed-out create with the same key and topic.
 
@@ -29,7 +29,7 @@ Authorization: Bearer <guest_token>
 
 Obtain `<guest_token>` from `POST /api/v1/guest-identities` on the FastAPI server (Turnstile applies there). The Worker checks that the header is a Bearer token of the same length rules as the API, then forwards that header. FastAPI decides whether the token is valid, which runs it owns, and whether quota remains.
 
-Missing or malformed authorization is HTTP 401 with `WWW-Authenticate: Bearer realm="researchmind-mcp"`. The body does not echo the header. The Worker does not publish OAuth discovery (deferred). Clients that can only log in through an OAuth dance will not connect until a later milestone adds Cloudflare's authorization server. Clients that can set a bearer header can connect. The reason is recorded in `docs/ADR/0006-cloudflare-mcp.md`.
+Missing or malformed authorization is HTTP 401 with `WWW-Authenticate: Bearer realm="researchmind-mcp"`. The body does not echo the header. The Worker does not publish OAuth discovery (deferred). Clients that can only log in through an OAuth dance will not connect until a later milestone adds Cloudflare's authorization server. Clients that can set a bearer header can connect. The reason is recorded in [ADR 0006](../docs/ADR/0006-cloudflare-mcp.md).
 
 ## Configuration names
 
@@ -62,29 +62,17 @@ Do not commit the value. Local Wrangler files:
 
 The edge counters are best-effort. They reset when an isolate dies and they are not shared across Cloudflare locations. The one-use quota and global caps are enforced only in FastAPI and Postgres. An edge rejection happens before `fetch`, so it does not consume quota.
 
-## Deploy
+## Forwarding and recovery
 
-Deployed Workers must keep `RESEARCHMIND_API_BASE` as the public FastAPI origin (`https://…`, no path or credentials). The committed default is `https://researchmind-api-sg.onrender.com`. Use `.dev.vars` for loopback during local `wrangler dev`.
+Check [forward.ts](src/forward.ts) and [limits.ts](src/limits.ts) together. Redirects fail closed. Responses have a byte limit and sensitive fields are filtered. Test missing authorization, oversized bodies, redaction and timeouts. On `upstream_timeout` reuse the original key and topic. An API commit may have succeeded before the client timed out.
 
-## Auto-deploy on push (like Render / Vercel)
+The [API read handlers](../backend/app/api/v1/mcp_reads.py) select relevant artifacts. Reports can be null until a draft exists. Source listings omit passages. Use claim evidence for supporting text. Missing, expired and other guests’ runs can yield the same 404. A storage-backed read can wake the API database.
 
-Two equivalent paths:
+## Deployment
 
-1. **GitHub Actions** (already in repo): [`.github/workflows/deploy-mcp-worker.yml`](../.github/workflows/deploy-mcp-worker.yml) deploys on pushes to `main` that touch `mcp-server/`. Add these repository secrets:
-   - `CLOUDFLARE_API_TOKEN` — create at https://dash.cloudflare.com/profile/api-tokens with **Edit Cloudflare Workers**
-   - `CLOUDFLARE_ACCOUNT_ID` — from the Workers overview right sidebar
-2. **Workers Builds (dashboard Git integration):** Worker `researchmind-mcp` → **Settings** → **Builds** → **Connect** → GitHub repo `sumitjadhav1703/Multi_agent_research_system`, root directory `mcp-server`, deploy command `npx wrangler deploy`, production branch `main`. After that, Cloudflare pulls commits the same way Render does.
+The [GitHub workflow](../.github/workflows/deploy-mcp-worker.yml) runs on `main` pushes that change `mcp-server/**` or the workflow file. It uses `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` from GitHub secrets. Manual dispatch is available. Check the automatic run before considering any manual action. Avoid a second dashboard deployment integration.
 
-The Worker is deployed at https://researchmind-mcp.jadhavsumit534.workers.dev. See `docs/deployment-report.md` for measured checks. For a manual deploy when `npx wrangler whoami` succeeds:
-
-```sh
-# from mcp-server/, after editing the var and running npm run cf-typegen
-npx wrangler deploy
-```
-
-Set the var in `wrangler.jsonc` or with `npx wrangler secret` only if a later change adds a secret. The Worker has no secret today. Do not put the guest token, a provider key, or `DATABASE_URL` in the Worker config.
-
-`npx wrangler deploy --dry-run` packages the Worker and does not upload it. A dry run is not a deployment.
+Keep the public API origin in [wrangler.jsonc](wrangler.jsonc) and leave `crons` empty. Use a loopback origin in local `.dev.vars` before starting Wrangler. Check the deployed version against the approved commit as described in the [release checklist](../docs/deployment-report.md). `npx wrangler deploy --dry-run` only tests packaging.
 
 ## Local checks
 
@@ -112,7 +100,7 @@ Point the inspector at a local Worker (`wrangler dev`) rather than the deployed 
 npx wrangler dev
 ```
 
-In another shell:
+In another shell, after confirming Wrangler points at a local mock API with synthetic guests.
 
 ```sh
 npx @modelcontextprotocol/inspector
@@ -122,8 +110,8 @@ Use Streamable HTTP (not the deprecated SSE-only transport). Point the inspector
 
 1. Initialize and list tools. Expect only the six names above.
 2. Call `get_evaluation_summary` with the bearer. Expect the contents of `docs/evals/published-summary.json` (`measured: true`, offline fixture judge scores).
-3. Call `get_research_run` with a run id you own, then with a run id you do not own. The second is an error from the API (`run_not_found`), not another user's report.
-4. Call `create_research_run` only if you mean to spend the one-use quota. Send a topic and an idempotency key. Call it again with the same key and expect the same run. A new key after a successful start returns the API quota error.
+3. Call `get_research_run` with a run id you own, then with an ID from a second synthetic guest in the local test database. The second is an error from the API (`run_not_found`), not another user's report.
+4. Call `create_research_run` only against the mock API with a disposable local guest. Send a topic and an idempotency key. Call it again with the same key and expect the same run. A new key after a successful start returns the API quota error.
 5. Repeat a tool call with no Authorization header. Expect HTTP 401 and no tool result.
 6. Stop the inspector. Do not paste the guest token into a ticket or log.
 
